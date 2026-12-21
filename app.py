@@ -1,0 +1,823 @@
+"""Scheduled hands-free dialer. Your phone call is the "parent"; each lead is dialed onto it,
+one at a time, so a lead can only ever be ringing while you are on the line.
+Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
+import csv, functools, hmac, io, logging, os, re, smtplib, sqlite3, threading, time
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+from flask import Flask, Response, abort, flash, redirect, render_template, request
+from twilio.base.exceptions import TwilioRestException
+from twilio.jwt.access_token import AccessToken
+from twilio.jwt.access_token.grants import VoiceGrant
+from twilio.request_validator import RequestValidator
+from twilio.rest import Client
+from twilio.twiml.voice_response import Dial, Gather, VoiceResponse
+
+E = os.environ.get
+log = logging.getLogger("dialer")
+logging.basicConfig(level=logging.INFO)
+
+
+def norm_phone(raw):
+    """US/Canada numbers to +1XXXXXXXXXX; None if not valid."""
+    raw = re.split(r"(?i)\s*(?:x|ext)", str(raw or ""))[0]
+    d = re.sub(r"\D", "", raw)
+    if len(d) == 11 and d[0] == "1":
+        d = d[1:]
+    return "+1" + d if re.fullmatch(r"[2-9]\d{2}[2-9]\d{6}", d) else None
+
+
+PUBLIC_URL = (E("PUBLIC_URL") or E("RENDER_EXTERNAL_URL") or "").rstrip("/")
+SID, TOKEN = E("TWILIO_ACCOUNT_SID", ""), E("TWILIO_AUTH_TOKEN", "")
+FROM, MY_PHONE = norm_phone(E("TWILIO_NUMBER")), norm_phone(E("MY_PHONE"))
+PASSWORD = E("DASHBOARD_PASSWORD", "")
+HOUR_START, HOUR_END = max(8, int(E("CALL_HOUR_START", "9"))), min(21, int(E("CALL_HOUR_END", "20")))
+MAX_ATTEMPTS = int(E("MAX_ATTEMPTS", "3"))
+RING_SECONDS = int(E("RING_SECONDS", "25"))
+WRAP_SECONDS = int(E("WRAP_SECONDS", "4"))
+SKIP_CELLS = E("SKIP_CELLS_WITHOUT_CONSENT", "yes").lower() != "no"
+ON_COMPUTER = E("CONNECT_BY", "computer").lower() != "phone"   # computer: the headset page connects by itself
+PRESS_TO_START = not ON_COMPUTER and E("PRESS_KEY_TO_START", "yes").lower() != "no"
+ME = "dialer"                 # name the headset page registers under
+DEFAULT_TZ = E("TIMEZONE", "America/New_York")
+DATA_DIR = E("DATA_DIR", ".")
+REDIAL_GAP = 20 * 3600        # never call the same number twice within 20 hours
+MY_TRIES = 15 if ON_COMPUTER else 3   # about 5 minutes of trying to reach the headset page
+LIVE = ("calling_you", "active", "retrying")
+
+app = Flask(__name__)
+app.secret_key = E("SECRET_KEY") or os.urandom(24)
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+client = Client(SID, TOKEN) if SID and TOKEN else None
+lock = threading.RLock()
+
+NY, CH, DE, LA = "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"
+ANC, HNL = "America/Anchorage", "Pacific/Honolulu"
+STATE_TZ = {}
+for zones, states in [
+    ((NY,), "CT DE DC GA ME MD MA NH NJ NY NC OH PA RI SC VT VA WV"),
+    ((NY, CH), "FL IN KY MI TN"), ((CH,), "AL AR IL IA LA MN MS MO OK WI"),
+    ((CH, DE), "KS NE ND SD TX"), ((DE,), "CO MT NM UT WY"),
+    (("America/Phoenix", DE), "AZ"), ((DE, LA), "ID OR NV"), ((LA,), "CA WA"),
+    ((ANC, "America/Adak"), "AK"), ((HNL,), "HI"), (("America/Puerto_Rico",), "PR")]:
+    for st in states.split():
+        STATE_TZ[st] = zones
+UNKNOWN_TZ = (NY, CH, DE, LA, ANC, HNL)   # no state: must be a legal hour everywhere
+STATE_NAMES = dict(zip(
+    "alabama,alaska,arizona,arkansas,california,colorado,connecticut,delaware,district of columbia,florida,georgia,hawaii,idaho,illinois,indiana,iowa,kansas,kentucky,louisiana,maine,maryland,massachusetts,michigan,minnesota,mississippi,missouri,montana,nebraska,nevada,new hampshire,new jersey,new mexico,new york,north carolina,north dakota,ohio,oklahoma,oregon,pennsylvania,puerto rico,rhode island,south carolina,south dakota,tennessee,texas,utah,vermont,virginia,washington,west virginia,wisconsin,wyoming".split(","),
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA PR RI SC SD TN TX UT VT VA WA WV WI WY".split()))
+
+
+def norm_state(raw):
+    s = str(raw or "").strip()
+    return s.upper() if s.upper() in STATE_TZ else STATE_NAMES.get(s.lower(), "")
+
+
+def hours_ok(state, now=None):
+    now = time.time() if now is None else now
+    return all(HOUR_START <= datetime.fromtimestamp(now, ZoneInfo(z)).hour < HOUR_END
+               for z in STATE_TZ.get(state, UNKNOWN_TZ))
+
+
+# ---------- database ----------
+SCHEMA = """
+create table if not exists lists(id integer primary key, name text, created real);
+create table if not exists leads(id integer primary key, list_id int, name text, phone text, company text,
+  state text, consent int default 0, line_type text, status text default 'new', reason text default '',
+  attempts int default 0, unique(list_id, phone));
+create table if not exists dnc(phone text primary key, added real);
+create table if not exists schedules(id integer primary key, list_id int, days text, at text, tz text,
+  date text default '', enabled int default 1, last_run text default '');
+create table if not exists sessions(id integer primary key, list_id int, status text, paused int default 0,
+  start_at real, my_sid text default '', tries int default 0, next_try real default 0, message text default '', created real);
+create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
+  answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
+create table if not exists kv(k text primary key, v text);
+create index if not exists calls_phone on calls(phone, at);
+"""
+
+
+def q(sql, *args):
+    con = sqlite3.connect(os.path.join(DATA_DIR, "dialer.db"), timeout=20)
+    con.row_factory = sqlite3.Row
+    try:
+        with con:
+            cur = con.execute(sql, args)
+            rows = cur.fetchall()
+            return rows if cur.description else cur.lastrowid
+    finally:
+        con.close()
+
+
+def one(sql, *args):
+    rows = q(sql, *args)
+    return rows[0] if rows else None
+
+
+def init_db():
+    con = sqlite3.connect(os.path.join(DATA_DIR, "dialer.db"))
+    con.execute("pragma journal_mode=wal")
+    con.executescript(SCHEMA)
+    con.close()
+
+
+def problems():
+    out = [name for name, ok in [("PUBLIC_URL (https address)", PUBLIC_URL.startswith("https://")),
+           ("TWILIO_ACCOUNT_SID", SID), ("TWILIO_AUTH_TOKEN", TOKEN), ("TWILIO_NUMBER", FROM),
+           ("MY_PHONE", MY_PHONE or ON_COMPUTER)] if not ok]
+    return out
+
+
+# ---------- sessions ----------
+def live_session():
+    return one("select * from sessions where status in (?,?,?) order by id desc limit 1", *LIVE)
+
+
+def end_session(sid, status, message, alert=False):
+    q("update sessions set status=?, message=? where id=?", status, message, sid)
+    log.info("session %s %s: %s", sid, status, message)
+    if alert:
+        threading.Thread(target=send_email, args=("Dialer: session cancelled", message), daemon=True).start()
+
+
+def send_email(subject, body):
+    if not (E("SMTP_HOST") and E("ALERT_EMAIL")):
+        return
+    try:
+        m = EmailMessage()
+        m["Subject"], m["From"], m["To"] = subject, E("SMTP_USER"), E("ALERT_EMAIL")
+        m.set_content(body)
+        with smtplib.SMTP(E("SMTP_HOST"), int(E("SMTP_PORT", "587")), timeout=20) as s:
+            s.starttls()
+            s.login(E("SMTP_USER", ""), E("SMTP_PASSWORD", ""))
+            s.send_message(m)
+    except Exception:
+        log.exception("alert email failed")
+
+
+def start_session(list_id, start_at=None):
+    with lock:
+        if problems():
+            return "Setup is not finished: " + ", ".join(problems())
+        if live_session():
+            return "A session is already running."
+        if not one("select 1 from lists where id=?", list_id):
+            return "That list no longer exists."
+        sid = q("insert into sessions(list_id,status,start_at,created) values(?,?,?,?)",
+                list_id, "calling_you", start_at or time.time(), time.time())
+        ring_me(sid)
+        return ""
+
+
+def ring_me(sid):
+    q("update sessions set status='calling_you', tries=tries+1, my_sid='', message=? where id=?",
+      "Connecting to your headset" if ON_COMPUTER else "Ringing your phone", sid)
+    try:
+        c = client.calls.create(to=f"client:{ME}" if ON_COMPUTER else MY_PHONE, from_=FROM, url=f"{PUBLIC_URL}/twiml/welcome?s={sid}", timeout=25,
+                                status_callback=f"{PUBLIC_URL}/hook/me?s={sid}", status_callback_event=["completed"])
+        q("update sessions set my_sid=? where id=?", c.sid, sid)
+    except Exception as e:
+        log.exception("could not ring agent")
+        my_call_ended(sid, None, f"Twilio could not reach you: {getattr(e, 'msg', e)}")
+
+
+def my_call_ended(sid, call_sid, why="The headset page was not connected" if ON_COMPUTER else "Your phone did not pick up, or your call dropped"):
+    with lock:
+        s = one("select * from sessions where id=?", sid)
+        if not s or s["status"] not in ("calling_you", "active"):
+            return
+        if call_sid and s["my_sid"] and call_sid != s["my_sid"]:
+            return
+        if s["tries"] >= MY_TRIES:
+            end_session(sid, "cancelled", f"{why}. Stopped after {MY_TRIES} tries.", alert=True)
+        else:
+            q("update sessions set status='retrying', next_try=?, message=? where id=?",
+              time.time() + 20, f"{why}. Trying again shortly.", sid)
+
+
+# ---------- choosing the next lead ----------
+def line_type(lead):
+    if lead["line_type"]:
+        return lead["line_type"]
+    try:
+        r = client.lookups.v2.phone_numbers(lead["phone"]).fetch(fields="line_type_intelligence")
+        kind = ((r.line_type_intelligence or {}).get("type") or "unknown") if r.valid else "invalid"
+    except TwilioRestException as e:
+        if e.status != 404:
+            raise
+        kind = "invalid"
+    q("update leads set line_type=? where id=?", kind, lead["id"])
+    return kind
+
+
+def next_lead(list_id, max_lookups=4):
+    """Returns (lead, None), or (None, reason). Reason 'more' means ask again."""
+    lookups = later = recent = 0
+    skip = lambda l, why: q("update leads set status='skipped', reason=? where id=?", why, l["id"])
+    for l in q("select * from leads where list_id=? and status in ('new','retry') order by status='retry', id", list_id):
+        if one("select 1 from dnc where phone=?", l["phone"]):
+            skip(l, "do not call"); continue
+        if l["phone"] in (MY_PHONE, FROM):
+            skip(l, "your own number"); continue
+        if one("select 1 from calls where phone=? and at>? and outcome!='failed'", l["phone"], time.time() - REDIAL_GAP):
+            recent += 1; continue
+        if not hours_ok(l["state"]):
+            later += 1; continue
+        if SKIP_CELLS and not l["consent"]:
+            if not l["line_type"]:
+                if lookups >= max_lookups:
+                    return None, "more"
+                lookups += 1
+            kind = line_type(l)
+            if kind not in ("landline", "fixedVoip", "nonFixedVoip", "tollFree"):
+                skip(l, {"mobile": "cell phone, no consent", "invalid": "invalid number"}.get(kind, f"line type: {kind}"))
+                continue
+        return l, None
+    why = "No more leads to call."
+    if later:
+        why += f" {later} are outside calling hours right now."
+    if recent:
+        why += f" {recent} were already called in the last day."
+    return None, why
+
+
+# ---------- Twilio webhooks ----------
+def twilio_only(f):
+    @functools.wraps(f)
+    def wrapped(*a, **k):
+        url = PUBLIC_URL + request.full_path.rstrip("?")
+        if not TOKEN or not RequestValidator(TOKEN).validate(url, request.form, request.headers.get("X-Twilio-Signature", "")):
+            abort(403)
+        return f(*a, **k)
+    return wrapped
+
+
+def twiml(r):
+    return Response(str(r), mimetype="text/xml")
+
+
+def bye(text=""):
+    r = VoiceResponse()
+    if text:
+        r.say(text)
+    r.hangup()
+    return twiml(r)
+
+
+def session_arg():
+    """The live session, only for the current call to your phone."""
+    s = one("select * from sessions where id=?", request.args.get("s", 0))
+    if not s or s["status"] not in ("calling_you", "active"):
+        return None
+    if s["my_sid"] and request.form.get("CallSid") != s["my_sid"]:
+        return None
+    return s
+
+
+@app.post("/twiml/welcome")
+@twilio_only
+def welcome():
+    s = session_arg()
+    if not s:
+        return bye()
+    r = VoiceResponse()
+    if PRESS_TO_START:       # proves a person picked up, not your voicemail
+        g = Gather(num_digits=1, timeout=12, action=f"/twiml/begin?s={s['id']}", finish_on_key="")
+        g.say("Your dialer is ready. Press 1 to start, or 0 to cancel.")
+        r.append(g)
+        r.hangup()
+    else:
+        r.redirect(f"/twiml/begin?s={s['id']}")
+    return twiml(r)
+
+
+@app.post("/twiml/begin")
+@twilio_only
+def begin():
+    with lock:
+        s = session_arg()
+        if not s:
+            return bye()
+        if request.form.get("Digits") == "0":
+            end_session(s["id"], "done", "You ended the session.")
+            return bye("Session ended.")
+        q("update sessions set status='active', message='', tries=? where id=?", 0 if PRESS_TO_START or ON_COMPUTER else s["tries"], s["id"])
+    r = VoiceResponse()
+    if time.time() < s["start_at"]:
+        r.say("You are connected. Dialing starts on time.")
+    r.redirect(f"/twiml/next?s={s['id']}")
+    return twiml(r)
+
+
+@app.post("/twiml/next")
+@twilio_only
+def next_call():
+    with lock:
+        s = session_arg()
+        if not s:
+            return bye("Session ended.")
+        r, again = VoiceResponse(), f"/twiml/next?s={s['id']}"
+        wait = s["start_at"] - time.time()
+        if wait > 0 or s["paused"]:
+            r.pause(length=max(1, min(int(wait) + 1, 20)) if wait > 0 else 3)
+            r.redirect(again)
+            return twiml(r)
+        last5 = q("select lead_id, outcome from calls where session_id=? order by id desc limit 5", s["id"])
+        if len(last5) == 5 and all(c["outcome"] == "failed" for c in last5):   # likely an account problem, not bad leads
+            for c in last5:
+                q("update leads set status='retry', reason='', attempts=attempts-1 where id=? and status='skipped'", c["lead_id"])
+            end_session(s["id"], "cancelled", "Five calls in a row failed. Check your Twilio balance, account limits and error log.", alert=True)
+            return bye("Several calls in a row failed, so dialing has stopped. Check your Twilio account.")
+        try:
+            lead, why = next_lead(s["list_id"])
+        except Exception as e:
+            log.exception("lookup failed")
+            end_session(s["id"], "cancelled", f"Could not check line types: {getattr(e, 'msg', e)}", alert=True)
+            return bye("There was a problem checking phone numbers. See the dashboard.")
+        if not lead:
+            if why == "more":
+                r.redirect(again)
+                return twiml(r)
+            end_session(s["id"], "done", why)
+            return bye(why)
+        cid = q("insert into calls(session_id,lead_id,phone,at) values(?,?,?,?)", s["id"], lead["id"], lead["phone"], time.time())
+        q("update leads set attempts=attempts+1, status='retry' where id=?", lead["id"])
+    d = Dial(caller_id=FROM, timeout=RING_SECONDS, hangup_on_star=True, action=f"/twiml/after?s={s['id']}&c={cid}")
+    d.number(lead["phone"], machine_detection="Enable",
+             amd_status_callback=f"{PUBLIC_URL}/hook/amd?c={cid}",
+             status_callback=f"{PUBLIC_URL}/hook/lead?c={cid}", status_callback_event="initiated answered completed")
+    r.append(d)
+    return twiml(r)
+
+
+def is_machine(amd):
+    return amd.startswith("machine") or amd == "fax"
+
+
+def set_outcome(cid, outcome):
+    c = one("select * from calls where id=?", cid)
+    q("update calls set outcome=? where id=?", outcome, cid)
+    lead = one("select * from leads where id=?", c["lead_id"])
+    if not lead or lead["status"] in ("dnc", "skipped"):
+        return
+    if outcome in ("voicemail", "no answer", "busy", "you skipped"):
+        status = "retry" if lead["attempts"] < MAX_ATTEMPTS else "done"
+    else:
+        status = {"call back": "callback", "do not call": "dnc", "failed": "skipped"}.get(outcome, "done")
+    q("update leads set status=?, reason=? where id=?", status, outcome, lead["id"])
+
+
+def mark(c, outcome):
+    if outcome == "do not call":
+        block(c["phone"])
+    set_outcome(c["id"], outcome)
+
+
+def finish_call(cid, status, duration, bridged=False):
+    """Safe to run more than once: the two Twilio reports can arrive in either order."""
+    c = one("select * from calls where id=?", cid)
+    if not c or c["ended"]:
+        return c
+    q("update calls set ended=1, duration=? where id=?", duration, cid)
+    if c["outcome"] != "dialing":     # you already marked a result during the call
+        return one("select * from calls where id=?", cid)
+    if is_machine(c["amd"]):
+        out = "voicemail"
+    elif status in ("completed", "answered"):
+        out = "answered" if (c["answered"] or bridged or duration) else "you skipped"
+    else:
+        out = {"busy": "busy", "no-answer": "no answer", "canceled": "you skipped"}.get(status, "failed")
+    set_outcome(cid, out)
+    return one("select * from calls where id=?", cid)
+
+
+def form_int(name):
+    v = request.form.get(name, "")
+    return int(v) if v.isdigit() else 0
+
+
+@app.post("/twiml/after")
+@twilio_only
+def after():
+    with lock:
+        s = session_arg()
+        c = finish_call(request.args.get("c", 0), request.form.get("DialCallStatus", ""),
+                        form_int("DialCallDuration"), request.form.get("DialBridged") == "true")
+    if not s:
+        return bye()
+    r = VoiceResponse()
+    if c and c["answered"] and ON_COMPUTER and c["outcome"] != "voicemail":
+        r.pause(length=WRAP_SECONDS)      # time to click a result
+    elif c and c["outcome"] == "answered" and not ON_COMPUTER:
+        g = Gather(num_digits=1, timeout=WRAP_SECONDS, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
+        g.say("1 interested. 2 call back. 3 voicemail. 9 do not call. 0 end session.")
+        r.append(g)
+    else:
+        r.pause(length=1)
+    r.redirect(f"/twiml/next?s={s['id']}")
+    return twiml(r)
+
+
+@app.post("/twiml/key")
+@twilio_only
+def key():
+    with lock:
+        s = session_arg()
+        if not s:
+            return bye()
+        digit, c = request.form.get("Digits"), one("select * from calls where id=?", request.args.get("c", 0))
+        if digit == "0":
+            end_session(s["id"], "done", "You ended the session.")
+            return bye("Session ended.")
+        outcome = {"1": "interested", "2": "call back", "3": "voicemail", "9": "do not call"}.get(digit)
+        if c and outcome:
+            mark(c, outcome)
+    r = VoiceResponse()
+    r.say("Saved." if outcome else "Not a valid key.")
+    r.redirect(f"/twiml/next?s={s['id']}")
+    return twiml(r)
+
+
+@app.post("/hook/amd")
+@twilio_only
+def hook_amd():
+    amd, sid = request.form.get("AnsweredBy", "unknown"), None
+    with lock:
+        c = one("select * from calls where id=?", request.args.get("c", 0))
+        if not c:
+            return "", 204
+        q("update calls set amd=? where id=?", amd, c["id"])
+        if is_machine(amd):
+            if c["ended"]:
+                if c["outcome"] == "answered":
+                    set_outcome(c["id"], "voicemail")
+            else:
+                s = one("select my_sid from sessions where id=?", c["session_id"])
+                sid = c["sid"] or request.form.get("CallSid")
+                if s and sid == s["my_sid"]:   # never hang up on you
+                    sid = None
+    if sid:
+        try:
+            client.calls(sid).update(status="completed")   # ends the lead's leg only; Dial then moves on
+        except Exception:
+            log.exception("could not hang up voicemail")
+    return "", 204
+
+
+@app.post("/hook/lead")
+@twilio_only
+def hook_lead():
+    cid, st = request.args.get("c", 0), request.form.get("CallStatus", "")
+    with lock:
+        q("update calls set sid=? where id=?", request.form.get("CallSid", ""), cid)
+        if st == "in-progress":
+            q("update calls set answered=1 where id=?", cid)
+        elif st in ("completed", "busy", "no-answer", "failed", "canceled"):
+            finish_call(cid, st, form_int("CallDuration"))
+    return "", 204
+
+
+@app.post("/hook/me")
+@twilio_only
+def hook_me():
+    my_call_ended(request.args.get("s", 0), request.form.get("CallSid"))
+    return "", 204
+
+
+# ---------- scheduler ----------
+def due(sch, now):
+    """The start time if this schedule should fire now: from 1 minute early to 5 minutes late."""
+    local = datetime.fromtimestamp(now, ZoneInfo(sch["tz"]))
+    today = local.date().isoformat()
+    if sch["last_run"] == today or (sch["date"] != today if sch["date"] else str(local.weekday()) not in sch["days"]):
+        return None
+    h, m = map(int, sch["at"].split(":"))
+    start = local.replace(hour=h, minute=m, second=0, microsecond=0).timestamp()
+    return start if start - 60 <= now < start + 300 else None
+
+
+def tick(now=None):
+    now = time.time() if now is None else now
+    with lock:
+        for sch in q("select * from schedules where enabled=1"):
+            start = due(sch, now)
+            if start is None:
+                continue
+            day = datetime.fromtimestamp(now, ZoneInfo(sch["tz"])).date().isoformat()
+            q("update schedules set last_run=?, enabled=? where id=?", day, 0 if sch["date"] else 1, sch["id"])
+            err = start_session(sch["list_id"], start)
+            if err:
+                log.error("schedule %s did not start: %s", sch["id"], err)
+                send_email("Dialer: scheduled session did not start", err)
+        for s in q("select * from sessions where status='retrying' and next_try<=?", now):
+            ring_me(s["id"])
+
+
+def reconcile():
+    """If a Twilio notice got lost, notice that your call is over anyway."""
+    s = live_session()
+    if s and s["my_sid"] and s["status"] != "retrying":
+        if client.calls(s["my_sid"]).fetch().status in ("completed", "busy", "failed", "no-answer", "canceled"):
+            my_call_ended(s["id"], s["my_sid"])
+
+
+def run_scheduler():
+    n = 0
+    while True:
+        try:
+            tick()
+            n += 1
+            if n % 12 == 0:
+                reconcile()
+        except Exception:
+            log.exception("scheduler error")
+        time.sleep(5)
+
+
+# ---------- dashboard ----------
+@app.before_request
+def guard():
+    if request.path.startswith(("/twiml/", "/hook/")) or request.path == "/health":
+        return
+    if len(PASSWORD) < 10:
+        return Response("Set DASHBOARD_PASSWORD to at least 10 characters, then restart.", 503)
+    a = request.authorization
+    if not a or not hmac.compare_digest((a.password or "").encode(), PASSWORD.encode()):
+        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Dialer"'})
+    if request.method == "POST":   # block other websites from submitting forms here
+        src = request.headers.get("Origin") or request.headers.get("Referer") or ""
+        if urlparse(src).netloc not in (request.host, urlparse(PUBLIC_URL).netloc):
+            abort(403)
+
+
+def block(phone):
+    q("insert or ignore into dnc values(?,?)", phone, time.time())
+    q("update leads set status='dnc', reason='do not call' where phone=?", phone)
+
+
+@app.template_filter("when")
+def when(ts):
+    return datetime.fromtimestamp(ts, ZoneInfo(DEFAULT_TZ)).strftime("%b %-d, %-I:%M %p")
+
+
+@app.template_filter("clock")
+def clock(hhmm):
+    return datetime.strptime(hhmm, "%H:%M").strftime("%-I:%M %p")
+
+
+def live_data():
+    s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
+    calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
+    tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER)
+
+
+@app.get("/health")
+def health():
+    return "ok"
+
+
+@app.get("/")
+def home():
+    lists = q("""select l.*, count(d.id) total, sum(d.status in ('new','retry')) todo, sum(d.status='skipped') skipped,
+                 sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
+    return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
+        schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS,
+        headset=time.time() - headset_seen < 90,
+        hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
+
+
+@app.get("/live")
+def live():
+    return render_template("live.html", **live_data())
+
+
+# ---------- headset page ----------
+headset_seen = 0.0
+
+
+def api_key():
+    """Key that signs the headset page's sign-in. Made once in your Twilio account, then kept on the server's disk."""
+    if E("TWILIO_API_KEY") and E("TWILIO_API_SECRET"):
+        return E("TWILIO_API_KEY"), E("TWILIO_API_SECRET")
+    with lock:
+        row = one("select v from kv where k='api_key'")
+        if not row:
+            k = client.new_keys.create(friendly_name="Dialer headset page")
+            q("insert into kv values('api_key',?)", f"{k.sid}:{k.secret}")
+            return k.sid, k.secret
+        return tuple(row["v"].split(":", 1))
+
+
+@app.get("/headset")
+def headset():
+    return render_template("headset.html")
+
+
+@app.get("/headset/token")
+def headset_token():
+    if problems():
+        return {"error": "Setup is not finished: " + ", ".join(problems())}, 503
+    try:
+        key, secret = api_key()
+    except Exception as e:
+        log.exception("could not create API key")
+        return {"error": f"Twilio refused the sign-in: {getattr(e, 'msg', e)}"}, 502
+    t = AccessToken(SID, key, secret, identity=ME, ttl=4 * 3600)
+    t.add_grant(VoiceGrant(incoming_allow=True))
+    return {"token": t.to_jwt()}, 200, {"Cache-Control": "no-store"}
+
+
+@app.get("/headset/state")
+def headset_state():
+    global headset_seen
+    if request.args.get("ready") == "1":
+        headset_seen = time.time()
+    s = live_session()
+    c = one("""select c.*, d.name, d.company, d.state from calls c left join leads d on d.id=c.lead_id
+               where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None
+    wait = max(0, int(s["start_at"] - time.time())) if s else 0
+    return render_template("headset_state.html", s=s, c=c, wait=wait,
+        last=None if s else one("select * from sessions order by id desc limit 1"))
+
+
+@app.post("/calls/<int:i>/hangup")
+def hang_up_lead(i):
+    c = one("select * from calls where id=?", i)
+    if c and c["sid"] and not c["ended"]:
+        s = one("select my_sid from sessions where id=?", c["session_id"])
+        if not s or s["my_sid"] != c["sid"]:
+            client.calls(c["sid"]).update(status="completed")
+    return "", 204
+
+
+@app.post("/calls/<int:i>/result")
+def call_result(i):
+    c, out = one("select * from calls where id=?", i), request.form.get("result")
+    if c and out in ("interested", "call back", "voicemail", "do not call"):
+        with lock:
+            mark(c, out)
+    return "", 204
+
+
+def back(msg=""):
+    if msg:
+        flash(msg)
+    return redirect("/")
+
+
+def read_csv(f):
+    raw = f.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+COLUMNS = {"phone": ("phone", "phonenumber", "number", "mobile", "cell", "telephone", "businessphone", "workphone", "directphone", "mobilephone"),
+           "name": ("name", "fullname", "contact", "contactname"), "first": ("firstname", "first"), "last": ("lastname", "last"),
+           "company": ("company", "companyname", "business", "businessname", "organization"),
+           "state": ("state", "region", "province"), "consent": ("consent", "optin", "optedin")}
+
+
+@app.post("/lists")
+def add_list():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return back("Choose a CSV file first.")
+    if not request.form.get("scrubbed"):
+        return back("Please confirm the Do Not Call check before uploading.")
+    try:
+        rows = read_csv(f)
+    except csv.Error:
+        rows = []
+    if len(rows) < 2:
+        return back("That file has no leads in it. Save it as CSV and try again.")
+    head = [re.sub(r"[^a-z]", "", h.lower()) for h in rows[0]]
+    col = {k: next((head.index(a) for a in names if a in head), None) for k, names in COLUMNS.items()}
+    if col["phone"] is None:
+        return back("No phone column found. The first row needs a heading called phone.")
+    with lock:
+        lid = q("insert into lists(name,created) values(?,?)", request.form.get("name", "").strip() or f.filename, time.time())
+        good, bad, dup, nostate, batch, seen = 0, 0, 0, 0, [], set()
+        for row in rows[1:]:
+            if not any(x.strip() for x in row):
+                continue
+            get = lambda k: row[col[k]].strip() if col[k] is not None and col[k] < len(row) else ""
+            phone = norm_phone(get("phone"))
+            if not phone:
+                bad += 1; continue
+            if phone in seen:
+                dup += 1; continue
+            seen.add(phone)
+            state = norm_state(get("state"))
+            nostate += not state
+            batch.append((lid, get("name") or f"{get('first')} {get('last')}".strip(), phone, get("company"), state,
+                          int(get("consent").lower() in ("yes", "y", "true", "1"))))
+            good += 1
+        con = sqlite3.connect(os.path.join(DATA_DIR, "dialer.db"), timeout=20)
+        with con:
+            con.executemany("insert into leads(list_id,name,phone,company,state,consent) values(?,?,?,?,?,?)", batch)
+        con.close()
+    msg = f"Added {good} leads. Left out {bad} with bad phone numbers and {dup} duplicates."
+    if nostate:
+        msg += f" {nostate} have no state, so they are only called in the hours that are allowed in every US time zone."
+    return back(msg)
+
+
+@app.post("/lists/<int:i>/delete")
+def del_list(i):
+    s = live_session()
+    if s and s["list_id"] == i:
+        return back("Stop the running session first.")
+    q("delete from schedules where list_id=?", i)
+    q("delete from leads where list_id=?", i)
+    q("delete from lists where id=?", i)
+    return back("List deleted. The call log and do-not-call list are kept.")
+
+
+@app.post("/lists/<int:i>/start")
+def start_now(i):
+    return back(start_session(i) or ("Connecting to your headset page now." if ON_COMPUTER else "Ringing your phone now."))
+
+
+@app.post("/session/<action>")
+def control(action):
+    s = live_session()
+    if not s:
+        return back("No session is running.")
+    if action == "stop":
+        with lock:
+            s = one("select * from sessions where id=?", s["id"])
+            end_session(s["id"], "stopped", "Stopped from the dashboard.")
+        if s["my_sid"]:
+            try:
+                client.calls(s["my_sid"]).update(status="completed")
+            except Exception:
+                log.exception("stop failed")
+                return back("No new leads will be dialed, but Twilio did not confirm the hang-up. Please close the headset page or hang up your phone.")
+    elif action in ("pause", "resume"):
+        q("update sessions set paused=? where id=?", int(action == "pause"), s["id"])
+    return back()
+
+
+@app.post("/schedules")
+def add_schedule():
+    f = request.form
+    days = "".join(d for d in f.getlist("days") if d in list("0123456"))
+    try:
+        ZoneInfo(f["tz"]); datetime.strptime(f["at"], "%H:%M")
+        date = datetime.strptime(f["date"], "%Y-%m-%d").date().isoformat() if f.get("date") else ""
+    except Exception:
+        return back("Check the time and time zone.")
+    if not days and not date:
+        return back("Pick at least one day, or a single date.")
+    if not one("select 1 from lists where id=?", f.get("list_id")):
+        return back("Pick a list.")
+    if date:
+        if datetime.fromisoformat(f"{date}T{f['at']}").replace(tzinfo=ZoneInfo(f["tz"])).timestamp() < time.time():
+            return back("That date and time has already passed.")
+    q("insert into schedules(list_id,days,at,tz,date) values(?,?,?,?,?)", f["list_id"], "" if date else days, f["at"], f["tz"], date)
+    return back("Schedule saved.")
+
+
+@app.post("/schedules/<int:i>/<action>")
+def change_schedule(i, action):
+    if action == "delete":
+        q("delete from schedules where id=?", i)
+    elif action == "toggle":
+        q("update schedules set enabled=1-enabled where id=?", i)
+    return back()
+
+
+@app.post("/dnc")
+def add_dnc():
+    phones = {norm_phone(request.form.get("phone"))}
+    f = request.files.get("file")
+    if f and f.filename:
+        phones |= {norm_phone(cell) for row in read_csv(f) for cell in row}
+    phones.discard(None)
+    with lock:
+        for p in phones:
+            block(p)
+    return back(f"{len(phones)} numbers added to your do-not-call list." if phones else "No valid phone numbers found.")
+
+
+@app.get("/log.csv")
+def export():
+    out = io.StringIO()
+    w = csv.writer(out)
+    safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in "=+-@" and v else v
+    w.writerow(["time", "name", "company", "phone", "result", "seconds"])
+    for c in q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id"):
+        w.writerow([when(c["at"]), safe(c["name"]), safe(c["company"]), c["phone"][1:], c["outcome"], c["duration"]])
+    return Response(out.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=call-log.csv"})
+
+
+init_db()
+if E("RUN_SCHEDULER", "yes") == "yes":
+    threading.Thread(target=run_scheduler, daemon=True).start()

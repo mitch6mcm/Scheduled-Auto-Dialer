@@ -1,2 +1,72 @@
-# Scheduled-Auto-Dialer
-Scheduled Auto Dialer
+# Scheduled hands-free dialer
+
+Leave the headset page open on your computer. At the time you set, it connects by itself and dials your leads one at a time while you listen to the ringing. There is nothing to answer or press. It hangs up on voicemail, busy signals and no-answers, and moves on by itself.
+
+## What you need
+- A paid (not trial) Twilio account with one voice-capable phone number. Trial accounts can only call numbers you have verified.
+- A computer with a headset, and Chrome or Edge.
+- A GitHub account and a Render account. Any host that runs a Docker container all the time with a permanent disk also works.
+
+## Set it up
+1. **Twilio:** buy a number. On the console home page, find your Account SID and Auth Token. Under Voice settings, check that calls to the US are allowed. Register the number for caller ID trust (Trust Hub) so it is less likely to show as spam.
+2. **GitHub:** create a **private** repository and upload everything in this folder. Do not upload lead lists or keys.
+3. **Render:** choose New, then Blueprint, and pick that repository. Fill in the settings it asks for:
+
+| Setting | What to enter |
+|---|---|
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | From the Twilio console |
+| `TWILIO_NUMBER` | The number leads will see |
+| `DASHBOARD_PASSWORD` | At least 10 characters |
+
+4. Open the web address Render gives you. Leave the username blank or type anything, and enter your dashboard password.
+
+## Every day you call
+1. Before your start time, open the dashboard, choose **Open headset page**, and click **Connect headset**. Allow the microphone the first time. Browsers require this one click each time the page is opened.
+2. Leave that window open and visible, with the computer plugged in and set not to sleep.
+3. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
+
+If the page is not open, the server keeps trying for about 5 minutes and then cancels. No leads are called.
+
+The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
+
+## Test it before calling real leads
+1. Put two phones you control into `sample-leads.csv`, and keep `consent` as `yes`.
+2. Connect the headset page, upload the list and press **Start now**. Answer one phone, and let the other go to voicemail.
+3. Check that you hear ringing, that voicemail is hung up, and that **Hang up and move on** works.
+4. Schedule a session a few minutes ahead and check that it starts by itself.
+
+A number is not called twice within 20 hours, so use different test phones for a second run.
+
+## Lead list
+A CSV file whose first row has headings. Only `phone` is required.
+
+| Column | Notes |
+|---|---|
+| `phone` | US or Canada numbers in any format |
+| `name`, `company` | Shown in the call log |
+| `state` | Sets calling hours. Without it, a lead is only called when it is an allowed hour everywhere in the US, which is about 2 to 8 PM Eastern in winter |
+| `consent` | `yes` only if this person gave written consent to be autodialed |
+
+## Optional settings
+| Setting | Default | What it does |
+|---|---|---|
+| `SKIP_CELLS_WITHOUT_CONSENT` | `yes` | Looks up each number's line type (small Twilio fee) and skips cell phones without consent. Get legal advice before turning this off |
+| `CONNECT_BY` | `computer` | `phone` calls `MY_PHONE` instead of using the headset page. In that mode, `*` skips a lead |
+| `MY_PHONE` | none | Only for phone mode |
+| `PRESS_KEY_TO_START` | `yes` | Only for phone mode. `no` starts as soon as your line answers. Only use it with an auto-answer softphone that has no voicemail, or leads could be connected to your voicemail |
+| `CALL_HOUR_START`, `CALL_HOUR_END` | `9`, `20` | Hours in the lead's time zone. Cannot go outside 8 to 21 |
+| `MAX_ATTEMPTS` | `3` | Tries per lead, on different days |
+| `RING_SECONDS` | `25` | How long a lead rings. Twilio adds about 5 seconds |
+| `WRAP_SECONDS` | `4` | Time to press a result key after a conversation |
+| `TIMEZONE` | `America/New_York` | Times shown on the dashboard |
+| `PUBLIC_URL` | Set by Render | Your https address, if you host elsewhere |
+| `ALERT_EMAIL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | none | Emails you when a session is cancelled |
+
+## What it does not do
+- It does not check the National Do Not Call Registry. Do that before you upload.
+- It does not know state-specific rules such as holiday or Sunday bans, or telemarketer registration.
+- Voicemail detection is not perfect. It will sometimes hang up on a person or leave you on a greeting. Use **Hang up and move on** to skip.
+- It does not record calls.
+- Do not redeploy during a session, and always run exactly one copy.
+
+Run the tests with `pip install pytest` and then `python -m pytest`.

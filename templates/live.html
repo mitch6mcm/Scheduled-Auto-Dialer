@@ -1,0 +1,13 @@
+<section class="status {{ 'on' if live }}">
+  <div><h2>{% if live %}{{ {'calling_you':'Connecting to you','active':'Paused' if s.paused else 'Dialing','retrying':'Reconnecting'}[s.status] }}{% elif s %}Last session: {{ s.status }}{% else %}Nothing has run yet{% endif %}</h2>
+  {% if s %}<p>{{ s.list_name or 'Deleted list' }}, {{ s.created|when }}{% if s.message %}. {{ s.message }}{% endif %}</p>{% endif %}
+  {% if tally %}<p>{% for t in tally %}<b>{{ t.n }}</b> {{ t.outcome }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}</div>
+  {% if live %}<div class="row">
+    <form method="post" action="/session/{{ 'resume' if s.paused else 'pause' }}"><button>{{ 'Resume' if s.paused else 'Pause after this call' }}</button></form>
+    <form method="post" action="/session/stop"><button class="stop">Stop and hang up</button></form></div>{% endif %}
+</section>
+<section><div class="row between"><h2>Recent calls</h2>{% if calls %}<a href="/log.csv">Download full log</a>{% endif %}</div>
+{% if calls %}<div class="scroll"><table><tr><th>Time</th><th>Lead</th><th>Phone</th><th>Result</th><th>Length</th><th></th></tr>
+{% for c in calls %}<tr><td>{{ c.at|when }}</td><td>{{ c.name or '' }}{% if c.company %} <small>{{ c.company }}</small>{% endif %}</td><td>{{ c.phone }}</td><td>{{ c.outcome }}</td><td>{{ c.duration }}s</td>
+<td><form method="post" action="/dnc"><input type="hidden" name="phone" value="{{ c.phone }}"><button class="link">Do not call</button></form></td></tr>{% endfor %}</table></div>
+{% else %}<p>Calls will show up here as they happen.</p>{% endif %}</section>

@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: autodialer
+    runtime: docker
+    plan: starter          # must be an always-on plan; free plans go to sleep and miss start times
+    healthCheckPath: /health
+    disk: {name: data, mountPath: /data, sizeGB: 1}
+    envVars:
+      - {key: TWILIO_ACCOUNT_SID, sync: false}
+      - {key: TWILIO_AUTH_TOKEN, sync: false}
+      - {key: TWILIO_NUMBER, sync: false}
+      - {key: DASHBOARD_PASSWORD, sync: false}
+      - {key: SECRET_KEY, generateValue: true}
+      - {key: TIMEZONE, value: America/New_York}

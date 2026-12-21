@@ -1,0 +1,144 @@
+import io, os, re, tempfile, time
+from datetime import datetime
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
+os.environ.update(PUBLIC_URL="https://d.example.com", TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="tok", TWILIO_NUMBER="2125550100",
+    MY_PHONE="2125550101", CONNECT_BY="phone", DASHBOARD_PASSWORD="longpassword", RUN_SCHEDULER="no", DATA_DIR=tempfile.mkdtemp())
+import pytest
+import app as a
+from twilio.request_validator import RequestValidator
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    for t in "lists leads dnc schedules sessions calls".split(): a.q(f"delete from {t}")
+    c = MagicMock(); n = iter(range(1, 99))
+    c.calls.create.side_effect = lambda **k: NS(sid=f"ME{next(n)}")
+    c.types = {}
+    c.lookups.v2.phone_numbers.side_effect = lambda p: NS(fetch=lambda fields: NS(valid=True, line_type_intelligence={"type": c.types.get(p, "landline")}))
+    monkeypatch.setattr(a, "client", c); monkeypatch.setattr(a, "hours_ok", lambda s, now=None: True)
+    return c
+
+web = a.app.test_client()
+AUTH = dict(auth=("me", "longpassword"), headers={"Origin": "https://d.example.com"})
+def tw(path, **form):
+    sig = RequestValidator("tok").compute_signature("https://d.example.com" + path, form)
+    return web.post(path, data=form, headers={"X-Twilio-Signature": sig}).get_data(as_text=True)
+def upload(text="phone,name,state\n2125550111,A,NY\n2125550112,B,NY\n"):
+    web.post("/lists", data=dict(name="L", scrubbed="1", file=(io.BytesIO(text.encode()), "l.csv")), **AUTH)
+    return a.one("select max(id) i from lists")["i"]
+def begin():
+    assert a.start_session(upload()) == ""
+    s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); return s
+def nxt(s): return tw(f"/twiml/next?s={s['id']}", CallSid=s["my_sid"])
+def last(): return a.one("select * from calls order by id desc limit 1")
+def after(s, **f): return tw(f"/twiml/after?s={s['id']}&c={last()['id']}", CallSid=s["my_sid"], **f)
+
+def test_full_run(fresh):
+    s = begin(); x = nxt(s)
+    assert "+12125550111" in x and 'machineDetection="Enable"' in x and 'hangupOnStar="true"' in x
+    c = last()["id"]
+    tw(f"/hook/lead?c={c}", CallSid="LEAD1", CallStatus="in-progress")
+    tw(f"/hook/amd?c={c}", CallSid="LEAD1", AnsweredBy="machine_start")
+    fresh.calls.assert_called_with("LEAD1")                       # voicemail leg hung up, not mine
+    x = after(s, DialCallStatus="completed", DialCallDuration="6")
+    assert last()["outcome"] == "voicemail" and "Gather" not in x and "/twiml/next" in x
+    assert "+12125550112" in nxt(s)
+    tw(f"/hook/lead?c={last()['id']}", CallSid="LEAD2", CallStatus="in-progress")
+    assert "Gather" in after(s, DialCallStatus="completed", DialCallDuration="60")
+    tw(f"/twiml/key?s={s['id']}&c={last()['id']}", CallSid=s["my_sid"], Digits="9")
+    assert a.one("select 1 from dnc where phone='+12125550112'")
+    assert "No more leads" in nxt(s) and not a.live_session()
+
+def test_amd_never_hangs_up_on_me(fresh):
+    s = begin(); nxt(s); tw(f"/hook/amd?c={last()['id']}", CallSid=s["my_sid"], AnsweredBy="machine_start")
+    fresh.calls.assert_not_called()
+
+def test_events_out_of_order():
+    s = begin(); nxt(s); c = last()["id"]
+    tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="completed", CallDuration="5")
+    after(s, DialCallStatus="completed", DialCallDuration="5")
+    tw(f"/hook/amd?c={c}", CallSid="L", AnsweredBy="machine_start")
+    assert last()["outcome"] == "voicemail"
+
+def test_no_answer_and_star_while_ringing():
+    s = begin(); nxt(s); after(s, DialCallStatus="no-answer"); assert last()["outcome"] == "no answer"
+    nxt(s); after(s, DialCallStatus="completed"); assert last()["outcome"] == "you skipped"
+
+def test_i_do_not_pick_up(fresh):
+    a.start_session(upload())
+    for i in range(3):
+        s = a.live_session(); tw(f"/hook/me?s={s['id']}", CallSid=s["my_sid"]); a.tick(time.time() + 30)
+    assert not a.live_session() and fresh.calls.create.call_count == 3 and not a.q("select * from calls")
+
+def test_drop_reconnects_and_stale_call_cannot_dial():
+    s = begin(); tw(f"/hook/me?s={s['id']}", CallSid=s["my_sid"])
+    assert a.live_session()["status"] == "retrying" and "Dial" not in nxt(s)
+    a.tick(time.time() + 30); assert a.live_session()["my_sid"] != s["my_sid"] and "Dial" not in nxt(s)
+
+def test_cells_dnc_and_repeat_calls(fresh):
+    fresh.types["+12125550111"] = "mobile"; s = begin()
+    assert "+12125550112" in nxt(s)
+    assert a.one("select reason from leads where phone='+12125550111'")["reason"] == "cell phone, no consent"
+    after(s, DialCallStatus="busy"); assert "No more leads" in nxt(s)   # same number not redialed same day
+    fresh.types["+12125550113"] = "mobile"
+    assert a.next_lead(upload("phone,consent\n2125550113,yes\n"))[0]
+    a.block("+12125550114"); assert not a.next_lead(upload("phone\n2125550114\n"))[0]
+
+def test_waits_for_start_time():
+    a.start_session(upload(), time.time() + 40); s = a.live_session()
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); x = nxt(s)
+    assert "<Pause" in x and "Dial" not in x
+
+def test_schedule():
+    ts = lambda h, m, s=0, d=21: datetime(2026, 12, d, h, m, s, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    sch = dict(tz="America/New_York", days="01234", at="09:00", date="", last_run="")
+    assert a.due(sch, ts(9, 0)) == ts(9, 0) == a.due(sch, ts(8, 59, 10)); assert not a.due(sch, ts(8, 58)); assert not a.due(sch, ts(9, 6))
+    assert not a.due(sch, ts(9, 0, 0, 20)); assert not a.due(dict(sch, last_run="2026-12-21"), ts(9, 1))
+    a.q("insert into schedules(list_id,days,at,tz) values(?,?,?,?)", upload(), "01234", "09:00", "America/New_York")
+    a.tick(ts(8, 59, 5)); a.tick(ts(9, 0, 5)); assert len(a.q("select * from sessions")) == 1
+
+def test_security():
+    assert web.post("/twiml/next?s=1").status_code == 403 and web.get("/").status_code == 401
+    assert web.post("/session/stop", auth=("x", "longpassword"), headers={"Origin": "https://evil.com"}).status_code == 403
+
+def test_stop_ends_my_call(fresh):
+    s = begin(); web.post("/session/stop", **AUTH); fresh.calls.assert_called_with(s["my_sid"]); assert "Dial" not in nxt(s)
+
+def test_pages():
+    s = begin(); nxt(s); r = web.get("/", **AUTH); assert r.status_code == 200 and "Dialing" in r.text; assert web.get("/log.csv", **AUTH).status_code == 200
+
+def test_stops_when_twilio_is_failing():
+    a.start_session(upload("phone,state\n" + "".join(f"21255501{i},NY\n" for i in range(20, 30))))
+    s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1")
+    for _ in range(5): nxt(s); after(s, DialCallStatus="failed")
+    assert "stopped" in nxt(s) and not a.live_session()
+    assert a.one("select count(*) n from leads where status in ('new','retry')")["n"] == 10
+
+@pytest.fixture
+def computer(monkeypatch):
+    monkeypatch.setattr(a, "ON_COMPUTER", True); monkeypatch.setattr(a, "PRESS_TO_START", False); monkeypatch.setattr(a, "MY_TRIES", 15)
+
+def test_computer_dials_with_no_key(fresh, computer):
+    a.start_session(upload()); s = a.live_session()
+    assert fresh.calls.create.call_args.kwargs["to"] == "client:dialer"
+    x = tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"]); assert "Gather" not in x and "/twiml/begin" in x
+    x = tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"]); assert "Gather" not in x and "/twiml/next" in x
+    assert "+12125550111" in nxt(s); c = last()["id"]
+    tw(f"/hook/lead?c={c}", CallSid="LEAD1", CallStatus="in-progress")
+    assert "On the line" in web.get("/headset/state?ready=1", **AUTH).text
+    web.post(f"/calls/{c}/hangup", **AUTH); fresh.calls.assert_called_with("LEAD1")
+    web.post(f"/calls/{c}/result", data={"result": "interested"}, **AUTH)
+    x = after(s, DialCallStatus="completed", DialCallDuration="30")
+    assert last()["outcome"] == "interested" and "Gather" not in x and "/twiml/next" in x
+
+def test_no_headset_means_no_leads(fresh, computer):
+    a.start_session(upload())
+    for _ in range(15):
+        s = a.live_session(); tw(f"/hook/me?s={s['id']}", CallSid=s["my_sid"]); a.tick(time.time() + 30)
+    assert not a.live_session() and not a.q("select * from calls")
+
+def test_token(fresh, computer):
+    a.q("delete from kv"); fresh.new_keys.create.return_value = NS(sid="SK1", secret="x" * 32)
+    for _ in range(2): assert web.get("/headset/token", **AUTH).json["token"].count(".") == 2
+    assert fresh.new_keys.create.call_count == 1 and web.get("/headset/token").status_code == 401

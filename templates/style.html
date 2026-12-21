@@ -1,0 +1,11 @@
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f4,#141817);--card:light-dark(#fff,#1d2321);--ink:light-dark(#17211e,#e8eeeb);--soft:light-dark(#55625d,#a3b0ab);--line:light-dark(#d5dcd9,#36403c);--go:light-dark(#0b6b4f,#5cc9a3);--goink:light-dark(#fff,#0d1f19);--stop:light-dark(#ad2b1f,#ff9385)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:24px 16px 60px}
+h1{font-size:26px;margin:0 0 16px}h2{font-size:18px;margin:0 0 6px}p{margin:4px 0;color:var(--soft)}section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+.status{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}.status.on{border:2px solid var(--go)}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.between{justify-content:space-between}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}.two section{margin:0}.two{margin-bottom:16px}
+label{display:block;margin:10px 0 4px}label.in{display:inline-flex;gap:6px;margin:4px 10px 4px 0;align-items:flex-start}input,select,button{font:inherit;color:inherit}input:not([type=checkbox]),select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+button{padding:8px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer}button.go{background:var(--go);color:var(--goink);border-color:var(--go);margin-top:12px}button.stop{color:var(--stop);border-color:var(--stop)}button.link{border:0;padding:0;background:none;color:var(--stop);text-decoration:underline}
+a{color:var(--go)}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 12px 8px 0;border-top:1px solid var(--line);white-space:nowrap}th{color:var(--soft);font-weight:500}small{color:var(--soft)}
+.note{border-left:4px solid var(--go)}.warn{border-left:4px solid var(--stop)}:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+</style>

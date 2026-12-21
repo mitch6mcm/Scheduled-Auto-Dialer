@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Headset</title>
+{% include 'style.html' %}<style>main{max-width:640px}.lead{font-size:28px}.end{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}#state .row{margin-top:12px}.go-on{border:2px solid var(--go)}</style>
+<main><h1>Headset</h1>
+<section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Put your headset on and connect once. After that, leave this page open and sessions start by themselves.</p></div><button id="go" class="go">Connect headset</button></section>
+<section id="state">{% include 'headset_state.html' %}</section>
+<p>Keep this window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></main>
+<script src="/static/twilio.min.js"></script><script>
+const $=i=>document.getElementById(i);let device,ready=false,wanted=false,call=null,lock=null;
+function show(ok,t,p){$('conn').className='status '+(ok?'on':'warn');$('ct').textContent=t;$('cp').textContent=p||''}
+async function token(){const r=await fetch('/headset/token',{cache:'no-store'});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'The server did not respond.');return j.token}
+async function awake(){try{if(wanted&&!document.hidden&&(!lock||lock.released))lock=await navigator.wakeLock.request('screen')}catch(e){}}
+async function connect(){
+  $('go').disabled=true;show(false,'Connecting');
+  try{
+    const m=await navigator.mediaDevices.getUserMedia({audio:true});m.getTracks().forEach(t=>t.stop());
+    if(!device){
+      device=new Twilio.Device(await token(),{closeProtection:true,tokenRefreshMs:60000});
+      device.audio.incoming(false);
+      device.on('registered',()=>{ready=true;$('go').hidden=true;show(true,call?'On a session':'Ready','Leave this page open. Dialing starts by itself at the scheduled time.')});
+      device.on('unregistered',()=>{ready=false;show(false,'Connection lost','Reconnecting by itself.')});
+      device.on('tokenWillExpire',async()=>{try{device.updateToken(await token())}catch(e){}});
+      device.on('error',e=>{console.error(e);if(!ready)show(false,'Connection problem',e.message)});
+      device.on('incoming',c=>{call=c;c.on('accept',()=>show(true,'On a session'));
+        for(const e of['disconnect','cancel','error'])c.on(e,()=>{if(call===c){call=null;show(ready,ready?'Ready':'Connection lost',ready?'Waiting for the next session.':'Reconnecting by itself.')}});
+        c.accept()});
+    }
+    await device.register();wanted=true;awake();
+  }catch(e){$('go').hidden=false;$('go').disabled=false;
+    show(false,'Not connected',e.name==='NotAllowedError'?'Allow the microphone for this site in your browser, then try again.':e.name==='NotFoundError'?'No microphone found. Plug in your headset and try again.':e.message)}
+}
+$('go').onclick=connect;document.addEventListener('visibilitychange',awake);
+setInterval(async()=>{if(wanted&&!ready&&device.state==='unregistered'){try{device.updateToken(await token());await device.register()}catch(e){}}},10000);
+async function refresh(){try{const r=await fetch('/headset/state?ready='+(ready?1:0));if(r.ok){const h=await r.text();if(h!==refresh.old){$('state').innerHTML=refresh.old=h}}}catch(e){}}
+setInterval(refresh,1000);
+$('state').addEventListener('click',async e=>{const b=e.target.closest('[data-post]');if(!b)return;b.disabled=true;
+  try{await fetch(b.dataset.post,{method:'POST',body:new URLSearchParams(b.dataset.result?{result:b.dataset.result}:{})})}catch(x){}b.disabled=false;refresh.old='';refresh()});
+</script></html>
