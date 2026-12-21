@@ -3,7 +3,7 @@ from datetime import datetime
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
-os.environ.update(PUBLIC_URL="https://d.example.com", TWILIO_ACCOUNT_SID="AC1", TWILIO_AUTH_TOKEN="tok", TWILIO_NUMBER="2125550100",
+os.environ.update(PUBLIC_URL="https://d.example.com", TWILIO_ACCOUNT_SID="AC" + "0" * 32, TWILIO_AUTH_TOKEN="tok", TWILIO_NUMBER="2125550100",
     MY_PHONE="2125550101", CONNECT_BY="phone", DASHBOARD_PASSWORD="longpassword", RUN_SCHEDULER="no", DATA_DIR=tempfile.mkdtemp())
 import pytest
 import app as a

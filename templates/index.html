@@ -1,8 +1,12 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dialer</title>
-{% include 'style.html' %}<main><h1>Dialer</h1>
+{% include 'style.html' %}{% if computer %}<main id="headset" hidden><p><a href="#">&larr; Back to dialer</a></p><h1>Headset</h1>
+<section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Put your headset on and connect once. After that, leave this page open and sessions start by themselves.</p></div><button id="go" class="go">Connect headset</button></section>
+<section id="state"><h2>Waiting for the next session</h2></section>
+<p>You can go back to the dialer without disconnecting. Closing or reloading this tab does disconnect. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></main>{% endif %}
+<main id="dash"><h1>Dialer</h1><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
-{% if computer %}<section class="status {{ 'on' if headset else 'warn' }}"><div><h2>{{ 'Headset connected' if headset else 'Headset not connected' }}</h2><p>{{ 'Sessions will start by themselves.' if headset else 'Open the headset page before your start time and leave it open. No leads are called without it.' }}</p></div><a href="/headset" target="headset">Open headset page</a></section>{% endif %}
+{% if computer %}<section id="hb" class="status warn"><div><h2 id="hbt">Headset not connected</h2><p id="hbp">Connect before your start time and leave this page open. No leads are called without it.</p></div><button type="button" id="hbb" class="go">Connect headset</button></section>{% endif %}
 <div id="live">{% include 'live.html' %}</div>
 <div class="two"><section><h2>Schedule a session</h2>
 {% if lists %}<form method="post" action="/schedules"><label for="l">Lead list</label><select id="l" name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select>
@@ -19,4 +23,4 @@
 <p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
 <div class="two">{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>9</b> do not call, <b>0</b> end session. Press nothing and it dials the next lead.</p></section>{% endif %}
 <section><h2>Do-not-call list</h2><p>{{ dnc }} numbers blocked on every list.</p><form method="post" action="/dnc" enctype="multipart/form-data"><label for="p">Phone number</label><input id="p" name="phone"><label for="df">Or a CSV of numbers</label><input id="df" type="file" name="file" accept=".csv"><button class="go">Add to list</button></form></section></div>
-</main><script>setInterval(async()=>{const b=document.getElementById('live');if(document.hidden||b.contains(document.activeElement))return;try{const r=await fetch('/live');if(r.ok)b.innerHTML=await r.text()}catch(e){}},3000)</script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=2"></script></html>

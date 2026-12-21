@@ -30,7 +30,7 @@ def norm_phone(raw):
 
 
 PUBLIC_URL = (E("PUBLIC_URL") or E("RENDER_EXTERNAL_URL") or "").rstrip("/")
-SID, TOKEN = E("TWILIO_ACCOUNT_SID", ""), E("TWILIO_AUTH_TOKEN", "")
+SID, TOKEN = E("TWILIO_ACCOUNT_SID", "").strip(), E("TWILIO_AUTH_TOKEN", "").strip()
 FROM, MY_PHONE = norm_phone(E("TWILIO_NUMBER")), norm_phone(E("MY_PHONE"))
 PASSWORD = E("DASHBOARD_PASSWORD", "")
 HOUR_START, HOUR_END = max(8, int(E("CALL_HOUR_START", "9"))), min(21, int(E("CALL_HOUR_END", "20")))
@@ -125,7 +125,7 @@ def init_db():
 
 def problems():
     out = [name for name, ok in [("PUBLIC_URL (https address)", PUBLIC_URL.startswith("https://")),
-           ("TWILIO_ACCOUNT_SID", SID), ("TWILIO_AUTH_TOKEN", TOKEN), ("TWILIO_NUMBER", FROM),
+           ("TWILIO_ACCOUNT_SID (starts with AC, 34 characters)", re.fullmatch(r"AC[0-9a-fA-F]{32}", SID)), ("TWILIO_AUTH_TOKEN", TOKEN), ("TWILIO_NUMBER", FROM),
            ("MY_PHONE", MY_PHONE or ON_COMPUTER)] if not ok]
     return out
 
@@ -586,7 +586,7 @@ def home():
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS,
-        headset=time.time() - headset_seen < 90,
+        
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
 
 
@@ -614,7 +614,7 @@ def api_key():
 
 @app.get("/headset")
 def headset():
-    return render_template("headset.html")
+    return redirect("/#headset")      # both screens live on one page, so switching never drops the call
 
 
 @app.get("/headset/token")

@@ -21,7 +21,7 @@ Leave the headset page open on your computer. At the time you set, it connects b
 4. Open the web address Render gives you. Leave the username blank or type anything, and enter your dashboard password.
 
 ## Every day you call
-1. Before your start time, open the dashboard, choose **Open headset page**, and click **Connect headset**. Allow the microphone the first time. Browsers require this one click each time the page is opened.
+1. Before your start time, open the dashboard, and click **Connect headset**. Allow the microphone the first time. Browsers require this one click each time the page is opened. You can move between the headset and dialer screens without disconnecting, but reloading or closing the tab disconnects.
 2. Leave that window open and visible, with the computer plugged in and set not to sleep.
 3. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
 
