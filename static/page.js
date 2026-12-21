@@ -14,9 +14,9 @@ addEventListener('hashchange', () => { screen(); scrollTo(0, 0); });
 function banner() {
   if (!$('hb')) return;
   $('hb').className = 'status ' + (ready ? 'on' : 'warn');
-  $('hbt').textContent = ready ? (call ? 'Headset on a session' : 'Headset connected') : connecting ? 'Headset connecting' : 'Headset not connected';
+  $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : connecting ? 'Audio connecting' : 'Audio not connected';
   $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : 'Connect before your start time and leave this page open. No leads are called without it.';
-  $('hbb').textContent = ready || connecting ? 'View headset' : 'Connect headset';
+  $('hbb').textContent = ready || connecting ? 'View audio' : 'Connect audio';
 }
 function show(ok, title, text) {
   $('conn').className = 'status ' + (ok ? 'on' : 'warn');
@@ -33,11 +33,47 @@ async function token() {
 async function awake() {
   try { if (wanted && !document.hidden && (!lock || lock.released)) lock = await navigator.wakeLock.request('screen'); } catch (e) {}
 }
+
+// ----- microphone and speaker choice, remembered in this browser -----
+const pick = k => { try { return localStorage.getItem(k) || 'default'; } catch (e) { return 'default'; } };
+const canPickSpeaker = 'setSinkId' in HTMLMediaElement.prototype;
+async function fillDevices() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.deviceId && d.label);
+  if (!all.length) return;
+  for (const [id, kind] of [['mic', 'audioinput'], ['spk', 'audiooutput']]) {
+    const list = all.filter(d => d.kind === kind && d.deviceId !== 'default');
+    $(id).replaceChildren(new Option('System default', 'default'), ...list.map(d => new Option(d.label, d.deviceId)));
+    $(id).value = list.some(d => d.deviceId === pick(id)) ? pick(id) : 'default';   // unplugged: fall back
+  }
+  $('amsg').textContent = canPickSpeaker ? '' : 'This browser uses your Mac sound settings for the speaker. Use Chrome to choose one here.';
+}
+async function useDevices() {
+  if (!device) return;
+  const problems = [];
+  try {
+    const m = $('mic').value;
+    if (m !== 'default') await device.audio.setInputDevice(m);
+    else if (device.audio.inputDevice) await (call ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
+  } catch (e) { console.error(e); problems.push('microphone'); }
+  try { if (canPickSpeaker) await device.audio.speakerDevices.set($('spk').value); } catch (e) { console.error(e); problems.push('speaker'); }
+  if (problems.length) $('amsg').textContent = 'Could not switch the ' + problems.join(' and ') + '. Pick a different one.';
+}
+async function beep() {   // a short two-note chime, made here so nothing has to download
+  const n = 9600, v = new DataView(new ArrayBuffer(44 + n * 2)), s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 9000 * Math.min(1, i / 200, (n - i) / 2000) * Math.sin(2 * Math.PI * (i < n / 2 ? 523 : 659) * i / 16000), true);
+  const a = new Audio(URL.createObjectURL(new Blob([v], { type: 'audio/wav' })));
+  try {
+    if (canPickSpeaker && $('spk').value !== 'default') await a.setSinkId($('spk').value);
+    await a.play(); $('amsg').textContent = 'Playing. If you hear nothing, pick another speaker or turn up the volume.';
+  } catch (e) { $('amsg').textContent = 'Could not play sound there. Pick another speaker.'; }
+}
 async function connect() {
   if (ready || connecting) return;
   connecting = true; $('go').disabled = true; show(false, 'Connecting');
   try {
-    const m = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const m = await navigator.mediaDevices.getUserMedia({ audio: pick('mic') === 'default' ? true : { deviceId: pick('mic') } });
     m.getTracks().forEach(t => t.stop());
     if (!device) {
       device = new Twilio.Device(await token(), { closeProtection: true, tokenRefreshMs: 60000 });
@@ -53,11 +89,12 @@ async function connect() {
         c.accept();
       });
     }
+    await fillDevices(); await useDevices();
     await device.register(); wanted = true; awake();
   } catch (e) {
     connecting = false; $('go').hidden = false; $('go').disabled = false;
     show(false, 'Not connected', e.name === 'NotAllowedError' ? 'Allow the microphone for this site in your browser, then try again.'
-      : e.name === 'NotFoundError' ? 'No microphone found. Plug in your headset and try again.' : e.message);
+      : e.name === 'NotFoundError' ? 'No microphone found. Plug one in and try again.' : e.message);
   }
 }
 async function refreshState() {
@@ -67,7 +104,13 @@ async function refreshState() {
   } catch (e) {}
 }
 if (hasHeadset) {
-  $('go').onclick = connect;
+  $('go').onclick = connect; $('beep').onclick = beep;
+  for (const id of ['mic', 'spk']) $(id).onchange = async () => {
+    try { localStorage.setItem(id, $(id).value); } catch (e) {}
+    $('amsg').textContent = ''; await useDevices();
+  };
+  $('spk').disabled = !canPickSpeaker;
+  if (navigator.mediaDevices) { fillDevices().catch(() => {}); navigator.mediaDevices.addEventListener('devicechange', async () => { await fillDevices(); await useDevices(); }); }
   document.addEventListener('visibilitychange', awake);
   setInterval(async () => {
     if (wanted && !ready && device.state === 'unregistered') try { device.updateToken(await token()); await device.register(); } catch (e) {}

@@ -173,7 +173,7 @@ def start_session(list_id, start_at=None):
 
 def ring_me(sid):
     q("update sessions set status='calling_you', tries=tries+1, my_sid='', message=? where id=?",
-      "Connecting to your headset" if ON_COMPUTER else "Ringing your phone", sid)
+      "Connecting your audio" if ON_COMPUTER else "Ringing your phone", sid)
     try:
         c = client.calls.create(to=f"client:{ME}" if ON_COMPUTER else MY_PHONE, from_=FROM, url=f"{PUBLIC_URL}/twiml/welcome?s={sid}", timeout=25,
                                 status_callback=f"{PUBLIC_URL}/hook/me?s={sid}", status_callback_event=["completed"])
@@ -183,7 +183,7 @@ def ring_me(sid):
         my_call_ended(sid, None, f"Twilio could not reach you: {getattr(e, 'msg', e)}")
 
 
-def my_call_ended(sid, call_sid, why="The headset page was not connected" if ON_COMPUTER else "Your phone did not pick up, or your call dropped"):
+def my_call_ended(sid, call_sid, why="Your audio was not connected" if ON_COMPUTER else "Your phone did not pick up, or your call dropped"):
     with lock:
         s = one("select * from sessions where id=?", sid)
         if not s or s["status"] not in ("calling_you", "active"):
@@ -742,7 +742,7 @@ def del_list(i):
 
 @app.post("/lists/<int:i>/start")
 def start_now(i):
-    return back(start_session(i) or ("Connecting to your headset page now." if ON_COMPUTER else "Ringing your phone now."))
+    return back(start_session(i) or ("Connecting your audio now." if ON_COMPUTER else "Ringing your phone now."))
 
 
 @app.post("/session/<action>")
@@ -759,7 +759,7 @@ def control(action):
                 client.calls(s["my_sid"]).update(status="completed")
             except Exception:
                 log.exception("stop failed")
-                return back("No new leads will be dialed, but Twilio did not confirm the hang-up. Please close the headset page or hang up your phone.")
+                return back("No new leads will be dialed, but Twilio did not confirm the hang-up. Please close the dialer page or hang up your phone.")
     elif action in ("pause", "resume"):
         q("update sessions set paused=? where id=?", int(action == "pause"), s["id"])
     return back()

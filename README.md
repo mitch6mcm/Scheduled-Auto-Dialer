@@ -1,6 +1,6 @@
 # Scheduled hands-free dialer
 
-Leave the headset page open on your computer. At the time you set, it connects by itself and dials your leads one at a time while you listen to the ringing. There is nothing to answer or press. It hangs up on voicemail, busy signals and no-answers, and moves on by itself.
+Leave the dialer page open on your computer. At the time you set, it connects by itself and dials your leads one at a time while you listen to the ringing. There is nothing to answer or press. It hangs up on voicemail, busy signals and no-answers, and moves on by itself.
 
 ## What you need
 - A paid (not trial) Twilio account with one voice-capable phone number. Trial accounts can only call numbers you have verified.
@@ -21,9 +21,10 @@ Leave the headset page open on your computer. At the time you set, it connects b
 4. Open the web address Render gives you. Leave the username blank or type anything, and enter your dashboard password.
 
 ## Every day you call
-1. Before your start time, open the dashboard, and click **Connect headset**. Allow the microphone the first time. Browsers require this one click each time the page is opened. You can move between the headset and dialer screens without disconnecting, but reloading or closing the tab disconnects.
+1. Before your start time, open the dashboard, and click **Connect audio**. Allow the microphone the first time. Browsers require this one click each time the page is opened. You can move between the audio and dialer screens without disconnecting, but reloading or closing the tab disconnects.
 2. Leave that window open and visible, with the computer plugged in and set not to sleep.
-3. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
+3. Pick your **Microphone** (what they hear) and **Speaker** (what you hear), and use **Play test sound** to check. Your choices are remembered.
+4. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
 
 If the page is not open, the server keeps trying for about 5 minutes and then cancels. No leads are called.
 
@@ -31,7 +32,7 @@ The first time you connect, the app creates an API key named "Dialer headset pag
 
 ## Test it before calling real leads
 1. Put two phones you control into `sample-leads.csv`, and keep `consent` as `yes`.
-2. Connect the headset page, upload the list and press **Start now**. Answer one phone, and let the other go to voicemail.
+2. Connect audio, upload the list and press **Start now**. Answer one phone, and let the other go to voicemail.
 3. Check that you hear ringing, that voicemail is hung up, and that **Hang up and move on** works.
 4. Schedule a session a few minutes ahead and check that it starts by itself.
 
@@ -51,7 +52,7 @@ A CSV file whose first row has headings. Only `phone` is required.
 | Setting | Default | What it does |
 |---|---|---|
 | `SKIP_CELLS_WITHOUT_CONSENT` | `yes` | Looks up each number's line type (small Twilio fee) and skips cell phones without consent. Get legal advice before turning this off |
-| `CONNECT_BY` | `computer` | `phone` calls `MY_PHONE` instead of using the headset page. In that mode, `*` skips a lead |
+| `CONNECT_BY` | `computer` | `phone` calls `MY_PHONE` instead of using your computer audio. In that mode, `*` skips a lead |
 | `MY_PHONE` | none | Only for phone mode |
 | `PRESS_KEY_TO_START` | `yes` | Only for phone mode. `no` starts as soon as your line answers. Only use it with an auto-answer softphone that has no voicemail, or leads could be connected to your voicemail |
 | `CALL_HOUR_START`, `CALL_HOUR_END` | `9`, `20` | Hours in the lead's time zone. Cannot go outside 8 to 21 |
