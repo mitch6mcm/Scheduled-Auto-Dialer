@@ -71,6 +71,35 @@ async function beep() {   // a short two-note chime, made here so nothing has to
     await a.play(); $('amsg').textContent = 'Playing. If you hear nothing, pick another speaker or turn up the volume.';
   } catch (e) { $('amsg').textContent = 'Could not play sound there. Pick another speaker.'; }
 }
+async function testMic() {   // stays in this browser: nothing is uploaded or saved
+  const say = t => $('mmsg').textContent = t;
+  if (call) return say('You are on a session. Test the microphone when it ends.');
+  $('mtest').disabled = true;
+  let stream, ctx, timer;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: $('mic').value === 'default' ? true : { deviceId: { exact: $('mic').value } } });
+    fillDevices().catch(() => {});
+    ctx = new AudioContext(); await ctx.resume();
+    const an = ctx.createAnalyser(), buf = new Float32Array(an.fftSize); ctx.createMediaStreamSource(stream).connect(an);
+    let peak = 0;
+    timer = setInterval(() => { an.getFloatTimeDomainData(buf); const v = Math.max(...buf.map(Math.abs)); peak = Math.max(peak, v); $('level').value = Math.min(1, v * 1.5); }, 60);
+    const rec = new MediaRecorder(stream), parts = [], done = new Promise(r => rec.onstop = r);
+    rec.ondataavailable = e => parts.push(e.data); rec.start();
+    for (let s = 4; s && !call; s--) { say(`Say something. Recording: ${s}`); await new Promise(r => setTimeout(r, 1000)); }
+    rec.stop(); await done;
+    if (call) return say('Test stopped because a session started.');
+    if (peak < 0.01) return say('No sound came through. Pick another microphone, or check that it is not muted.');
+    const a = new Audio(URL.createObjectURL(new Blob(parts, { type: rec.mimeType })));
+    if (canPickSpeaker && $('spk').value !== 'default') await a.setSinkId($('spk').value);
+    say('Playing it back. This is roughly what they will hear.');
+    await a.play(); await new Promise(r => { a.onended = a.onerror = r; setTimeout(r, 6000); }); a.pause();
+    say(peak < 0.05 ? 'It works, but you sound quiet. Move closer or raise the input volume.' : 'Microphone works.');
+  } catch (e) {
+    say(e.name === 'NotAllowedError' ? 'Allow the microphone for this site in your browser, then try again.' : 'Could not use that microphone. Pick another one.');
+  } finally {
+    clearInterval(timer); stream?.getTracks().forEach(t => t.stop()); ctx?.close(); $('level').value = 0; $('mtest').disabled = false;
+  }
+}
 async function connect() {
   if (ready || connecting) return;
   connecting = true; $('go').disabled = true; show(false, 'Connecting');
@@ -106,7 +135,7 @@ async function refreshState() {
   } catch (e) {}
 }
 if (hasHeadset) {
-  $('go').onclick = connect; $('beep').onclick = beep;
+  $('go').onclick = connect; $('beep').onclick = beep; $('mtest').onclick = testMic;
   for (const id of ['mic', 'spk']) $(id).onchange = async () => {
     try { localStorage.setItem(id, $(id).value); localStorage.setItem(id + '-name', $(id).selectedOptions[0].text); } catch (e) {}
     $('amsg').textContent = ''; await useDevices();
