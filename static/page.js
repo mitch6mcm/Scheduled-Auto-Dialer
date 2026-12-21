@@ -43,7 +43,9 @@ async function fillDevices() {
   for (const [id, kind] of [['mic', 'audioinput'], ['spk', 'audiooutput']]) {
     const list = all.filter(d => d.kind === kind && d.deviceId !== 'default');
     $(id).replaceChildren(new Option('System default', 'default'), ...list.map(d => new Option(d.label, d.deviceId)));
-    $(id).value = list.some(d => d.deviceId === pick(id)) ? pick(id) : 'default';   // unplugged: fall back
+    // browsers can hand out new ids, so match by name as well; unplugged devices fall back to the default
+    const d = pick(id) !== 'default' && (list.find(d => d.deviceId === pick(id)) || list.find(d => d.label === pick(id + '-name')));
+    $(id).value = d ? d.deviceId : 'default';
   }
   $('amsg').textContent = canPickSpeaker ? '' : 'This browser uses your Mac sound settings for the speaker. Use Chrome to choose one here.';
 }
@@ -106,7 +108,7 @@ async function refreshState() {
 if (hasHeadset) {
   $('go').onclick = connect; $('beep').onclick = beep;
   for (const id of ['mic', 'spk']) $(id).onchange = async () => {
-    try { localStorage.setItem(id, $(id).value); } catch (e) {}
+    try { localStorage.setItem(id, $(id).value); localStorage.setItem(id + '-name', $(id).selectedOptions[0].text); } catch (e) {}
     $('amsg').textContent = ''; await useDevices();
   };
   $('spk').disabled = !canPickSpeaker;
