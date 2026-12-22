@@ -2,17 +2,27 @@
 const $ = i => document.getElementById(i), hasHeadset = !!$('headset');
 let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
+// Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const h = hasHeadset && location.hash === '#headset';
-  if (hasHeadset) $('headset').hidden = !h;
-  $('dash').hidden = h;
-  if (h) refreshState(); else refreshLive();
+  const views = [...document.querySelectorAll('[data-view]')], want = location.hash.slice(1);
+  const tab = want === 'headset' && hasHeadset ? want : views.some(v => v.dataset.view === want) ? want : 'calls';
+  if (hasHeadset) $('headset').hidden = tab !== 'headset';
+  $('dash').hidden = tab === 'headset';
+  for (const v of views) v.hidden = v.dataset.view !== tab;
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
+  }
+  if (tab === 'headset') refreshState(); else refreshLive();
 }
-addEventListener('hashchange', () => { screen(); scrollTo(0, 0); });
+addEventListener('hashchange', () => {
+  document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
+  screen(); scrollTo(0, 0);
+});
 
 // ----- headset -----
 function banner() {
   if (!$('hb')) return;
+  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = ready ? 'connected' : needClick ? 'needs one click' : 'not connected';
   $('hb').className = 'status ' + (ready ? 'on' : 'warn');
   $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : needClick ? 'One click needed' : connecting ? 'Audio connecting' : 'Audio not connected';
   $('hbp').dataset.off ||= $('hbp').textContent;
@@ -217,7 +227,7 @@ $('dash').addEventListener('submit', async e => {
     const r = await fetch(f.action, { method: 'POST', body: new FormData(f) });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    $('dash').innerHTML = d.innerHTML; banner(); scrollTo(0, 0);
+    $('dash').innerHTML = d.innerHTML; banner(); screen(); scrollTo(0, 0);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });
 banner(); screen();

@@ -21,7 +21,7 @@ Leave the dialer page open on your computer. At the time you set, it connects by
 4. Open the web address Render gives you. Leave the username blank or type anything, and enter your dashboard password.
 
 ## Every day you call
-1. Before your start time, open the dashboard, and click **Connect audio**. Allow the microphone the first time. After that it connects by itself whenever you open the page in that browser, though the browser may ask for one click so it can play sound. Use **Disconnect** if you will be away from the computer. You can move between the audio and dialer screens without disconnecting, but closing the tab disconnects.
+1. Before your start time, open the dashboard, go to the **Audio** tab, and click **Connect audio**. Allow the microphone the first time. After that it connects by itself whenever you open the page in that browser, though the browser may ask for one click so it can play sound. Use **Disconnect** if you will be away from the computer. You can move between the audio and dialer screens without disconnecting, but closing the tab disconnects.
 2. Leave that window open and visible, with the computer plugged in and set not to sleep.
 3. Pick your **Microphone** (what they hear) and **Speaker** (what you hear), and use **Play test sound** to check. Your choices are remembered.
 4. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
@@ -31,7 +31,7 @@ If the page is not open and Accountability is off, the server keeps trying for a
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
 ## Accountability calls
-On the dashboard, enter a mobile number under **Accountability**. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
+On the dashboard, enter a mobile number on the **Accountability** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 
 - Not picked up, or 1 not pressed: calls again 30 seconds later.
 - Hung up partway: calls right back, within about 5 seconds.
