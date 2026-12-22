@@ -96,6 +96,7 @@ create table if not exists sessions(id integer primary key, list_id int, status 
 create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
   answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
 create table if not exists kv(k text primary key, v text);
+create index if not exists calls_at on calls(at);
 create index if not exists calls_phone on calls(phone, at);
 """
 
@@ -648,6 +649,55 @@ def home():
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(),
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
+
+
+OUTCOMES = [("interested", "Interested"), ("call back", "Call back"), ("do not call", "Do not call"),
+            ("answered", "Answered, no result"), ("voicemail", "Voicemail"), ("no answer", "No answer"), ("busy", "Busy"),
+            ("you skipped", "Skipped by you"), ("dialing", "In progress")]
+
+
+def period(view, back_by, today):
+    """First day, day after the last, and a title. back_by=0 is the current day, week (from Monday) or month."""
+    if view == "week":
+        a = today - timedelta(days=today.weekday() + 7 * back_by)
+        b = a + timedelta(days=7)
+        last = b - timedelta(days=1)
+        return a, b, f"{a:%b} {a.day} to {last:%b} {last.day}, {last.year}"
+    if view == "month":
+        n = today.year * 12 + today.month - 1 - back_by
+        a = today.replace(year=n // 12, month=n % 12 + 1, day=1)
+        return a, a.replace(year=(n + 1) // 12, month=(n + 1) % 12 + 1), f"{a:%B %Y}"
+    a = today - timedelta(days=back_by)
+    return a, a + timedelta(days=1), f"{a:%A, %B} {a.day}, {a.year}"
+
+
+@app.get("/report")
+def report():
+    view = request.args.get("view")
+    view = view if view in ("day", "week", "month", "all") else "day"
+    back_by = min(int(request.args["back"]), 1200) if re.fullmatch(r"\d{1,6}", request.args.get("back", "")) else 0
+    tz = ZoneInfo(DEFAULT_TZ)
+    if view == "all":
+        back_by, title = 0, "All time"
+        rows = q("select at, outcome from calls")
+    else:
+        a, b, title = period(view, back_by, datetime.now(tz).date())
+        stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
+        rows = q("select at, outcome from calls where at>=? and at<?", stamp(a), stamp(b))
+    known, days, total, failed = {k for k, _ in OUTCOMES}, {}, {}, 0
+    for r in rows:
+        if r["outcome"] == "failed":      # never went through, so not a dial
+            failed += 1
+            continue
+        k = r["outcome"] if r["outcome"] in known else "answered"
+        day = days.setdefault(datetime.fromtimestamp(r["at"], tz).date(), {})
+        for box in (day, total):
+            box[k] = box.get(k, 0) + 1
+            box["dials"] = box.get("dials", 0) + 1
+    cols = [(k, n) for k, n in OUTCOMES if k != "dialing" or total.get(k)]
+    table = [(f"{d:%a, %b} {d.day}, {d.year}", days[d]) for d in sorted(days, reverse=True)]
+    return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed,
+                           dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
 
 
 PER_PAGE = 50

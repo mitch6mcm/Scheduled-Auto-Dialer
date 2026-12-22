@@ -211,3 +211,24 @@ def test_contacts_and_history():
     web.post(f"/lists/{lid}/delete", **AUTH); upload("phone,name\n2125550111,Ann Again\n"); assert ">2</td>" in get()   # history kept
     assert web.get("/contacts").status_code == 401
     upload("phone\n" + "".join(f"21255520{i}\n" for i in range(10, 80))); assert "Next" in get() and "51 to 71 of 71" in get(page=2)
+
+def test_periods():
+    from datetime import date
+    f = lambda *x: tuple(str(v) for v in a.period(*x))
+    assert f("day", 1, date(2027, 1, 1)) == ("2026-12-31", "2027-01-01", "Thursday, December 31, 2026")
+    assert f("week", 0, date(2026, 12, 21))[:2] == ("2026-12-21", "2026-12-28") and f("week", 1, date(2026, 12, 27))[2] == "Dec 14 to Dec 20, 2026"
+    assert f("month", 0, date(2026, 12, 31))[:2] == ("2026-12-01", "2027-01-01") and f("month", 12, date(2026, 12, 31))[2] == "December 2025"
+    assert f("month", 1, date(2026, 3, 31))[:2] == ("2026-02-01", "2026-03-01")
+
+def test_report_totals():
+    import re as rx
+    now = time.time()
+    for days, outs in ((0, ["interested", "voicemail", "voicemail", "failed"]), (1, ["no answer"]), (400, ["busy", "answered"])):
+        for o in outs: a.q("insert into calls(phone,outcome,at) values('+12125550111',?,?)", o, now - days * 86400)
+    get = lambda **k: web.get("/report", query_string=k, **AUTH).text
+    dials = lambda x: int(rx.search(r'class="big"><b>([\d,]+)', x)[1])
+    x = get(view="day"); assert dials(x) == 3 and "1 more did not go through" in x and "In progress" not in x
+    assert dials(get(view="day", back="1")) == 1 and dials(get(view="all")) == 6 and "Total" in get(view="all")
+    x = get(view="all"); assert sum(int(v) for v in rx.findall(r"</span><b>(\d+)</b>", x)) == 6
+    assert "No dials" in get(view="day", back="5") and get(view="x", back="-1") and get(view="month", back="999999")
+    assert web.get("/report").status_code == 401

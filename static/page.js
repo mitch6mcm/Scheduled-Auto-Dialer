@@ -12,7 +12,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'headset') refreshState(); else if (tab === 'contacts') loadContacts(); else refreshLive();
+  if (tab === 'headset') refreshState(); else if (tab === 'contacts') loadContacts(); else if (tab === 'reports') loadReport(); else refreshLive();
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -239,6 +239,26 @@ $('dash').addEventListener('click', async e => {
   try { const r = await fetch(`/contacts/${b.dataset.history}/history`); if (!r.ok) throw Error(); td.innerHTML = await r.text(); }
   catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
 });
+
+// ----- reports -----
+const rep = { view: 'day', back: 0 };
+let repAsked = 0;
+async function loadReport() {
+  for (const b of document.querySelectorAll('[data-period]')) b.setAttribute('aria-pressed', b.dataset.period === rep.view);
+  const mine = ++repAsked;
+  try {
+    const r = await fetch('/report?' + new URLSearchParams(rep)); if (!r.ok) throw Error();
+    const h = await r.text(), box = $('report'); if (mine !== repAsked || box.last === h) return;
+    const x = box.querySelector('.scroll')?.scrollLeft; box.innerHTML = box.last = h;
+    if (x && box.querySelector('.scroll')) box.querySelector('.scroll').scrollLeft = x;
+  } catch (e) { if (mine === repAsked) { $('report').last = ''; $('report').textContent = 'Could not load the report. Check your connection and try again.'; } }
+}
+$('dash').addEventListener('click', e => {
+  const p = e.target.closest('[data-period]'), b = e.target.closest('[data-back]');
+  if (p) { rep.view = p.dataset.period; rep.back = 0; } else if (b) rep.back = b.dataset.back; else return;
+  loadReport();
+});
+setInterval(() => { if (!document.hidden && location.hash === '#reports') loadReport(); }, 5000);   // keeps up during a session
 
 // ----- dialer -----
 async function refreshLive() {

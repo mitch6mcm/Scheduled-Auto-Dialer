@@ -35,6 +35,9 @@ The first time you connect, the app creates an API key named "Dialer headset pag
 ## Contacts
 The **Contacts** tab shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
+## Reports
+The **Reports** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
+
 ## Accountability calls
 On the dashboard, enter a mobile number on the **Accountability** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 
