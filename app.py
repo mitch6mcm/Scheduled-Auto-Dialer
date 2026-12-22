@@ -126,6 +126,10 @@ def init_db():
         con.execute("alter table sessions add column via text default ''")
         con.execute("alter table sessions add column force_phone int default 0")
         con.commit()
+    for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0")):
+        if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
+            con.execute(f"alter table {table} add column {col} {kind}")
+            con.commit()
     con.close()
 
 
@@ -194,6 +198,21 @@ def send_email(subject, body):
         log.exception("alert email failed")
 
 
+MODES = {"auto": "Autopilot", "manual": "Manual"}
+RESULTS = ("interested", "not interested", "call back", "voicemail", "no answer", "do not call")
+KEYS = {"1": "interested", "2": "call back", "3": "voicemail", "4": "not interested", "5": "no answer", "9": "do not call"}
+
+
+def dial_mode():
+    """Exactly one mode is on. A session keeps the mode it started with."""
+    return "manual" if get_kv("mode") == "manual" else "auto"
+
+
+def unmarked(s, c):
+    """Manual mode: the last call has ended and still needs a result before the next lead is dialed."""
+    return bool(s and c and s["mode"] == "manual" and c["ended"] and not c["marked"] and c["outcome"] != "failed")
+
+
 def start_session(list_id, start_at=None):
     with lock:
         if problems():
@@ -202,8 +221,8 @@ def start_session(list_id, start_at=None):
             return "A session is already running."
         if not one("select 1 from lists where id=?", list_id):
             return "That list no longer exists."
-        sid = q("insert into sessions(list_id,status,start_at,created) values(?,?,?,?)",
-                list_id, "calling_you", start_at or time.time(), time.time())
+        sid = q("insert into sessions(list_id,status,start_at,created,mode) values(?,?,?,?,?)",
+                list_id, "calling_you", start_at or time.time(), time.time(), dial_mode())
         ring_me(sid)
         return ""
 
@@ -383,6 +402,19 @@ def next_call():
             r.pause(length=max(1, min(int(wait) + 1, 20)) if wait > 0 else 3)
             r.redirect(again)
             return twiml(r)
+        c = one("select * from calls where session_id=? order by id desc limit 1", s["id"])
+        if unmarked(s, c):
+            if s["via"] == "computer":
+                r.pause(length=2)          # check again until a result is clicked
+            else:
+                n = int(request.args["n"]) if request.args.get("n", "").isdigit() else 0
+                g = Gather(num_digits=1, timeout=5, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
+                if n % 6 == 0:             # say the choices now, then every 30 seconds or so
+                    g.say("Mark this call. 1 interested. 2 call back. 3 voicemail. 4 not interested. 5 no answer. 9 do not call.")
+                r.append(g)
+                again += f"&n={n + 1}"
+            r.redirect(again)
+            return twiml(r)
         last5 = q("select lead_id, outcome from calls where session_id=? order by id desc limit 5", s["id"])
         if len(last5) == 5 and all(c["outcome"] == "failed" for c in last5):   # likely an account problem, not bad leads
             for c in last5:
@@ -404,8 +436,8 @@ def next_call():
         cid = q("insert into calls(session_id,lead_id,phone,at) values(?,?,?,?)", s["id"], lead["id"], lead["phone"], time.time())
         q("update leads set attempts=attempts+1, status='retry' where id=?", lead["id"])
     d = Dial(caller_id=FROM, timeout=RING_SECONDS, hangup_on_star=True, action=f"/twiml/after?s={s['id']}&c={cid}")
-    d.number(lead["phone"], machine_detection="Enable",
-             amd_status_callback=f"{PUBLIC_URL}/hook/amd?c={cid}",
+    detect = {} if s["mode"] == "manual" else dict(machine_detection="Enable", amd_status_callback=f"{PUBLIC_URL}/hook/amd?c={cid}")
+    d.number(lead["phone"], **detect,
              status_callback=f"{PUBLIC_URL}/hook/lead?c={cid}", status_callback_event="initiated answered completed")
     r.append(d)
     return twiml(r)
@@ -431,6 +463,7 @@ def set_outcome(cid, outcome):
 def mark(c, outcome):
     if outcome == "do not call":
         block(c["phone"])
+    q("update calls set marked=1 where id=?", c["id"])
     set_outcome(c["id"], outcome)
 
 
@@ -467,11 +500,13 @@ def after():
     if not s:
         return bye()
     r = VoiceResponse()
-    if c and s["via"] == "computer" and c["answered"] and c["outcome"] != "voicemail":
+    if s["mode"] == "manual" or (c and c["marked"]):
+        pass                              # manual waits in next_call; already marked means go straight on
+    elif c and s["via"] == "computer" and c["answered"] and c["outcome"] != "voicemail":
         r.pause(length=WRAP_SECONDS)      # time to click a result
     elif c and c["outcome"] == "answered" and s["via"] != "computer":
         g = Gather(num_digits=1, timeout=WRAP_SECONDS, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
-        g.say("1 interested. 2 call back. 3 voicemail. 9 do not call.")
+        g.say("1 interested. 2 call back. 3 voicemail. 4 not interested. 9 do not call.")
         r.append(g)
     else:
         r.pause(length=1)
@@ -487,7 +522,7 @@ def key():
         if not s:
             return bye()
         digit, c = request.form.get("Digits"), one("select * from calls where id=?", request.args.get("c", 0))
-        outcome = {"1": "interested", "2": "call back", "3": "voicemail", "9": "do not call"}.get(digit)
+        outcome = KEYS.get(digit)
         if c and outcome:
             mark(c, outcome)
     r = VoiceResponse()
@@ -632,7 +667,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER)
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES)
 
 
 @app.get("/health")
@@ -646,12 +681,12 @@ def home():
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), mode=dial_mode(),
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
 
 
-OUTCOMES = [("interested", "Interested"), ("call back", "Call back"), ("do not call", "Do not call"),
+OUTCOMES = [("interested", "Interested"), ("not interested", "Not interested"), ("call back", "Call back"), ("do not call", "Do not call"),
             ("answered", "Answered, no result"), ("voicemail", "Voicemail"), ("no answer", "No answer"), ("busy", "Busy"),
             ("you skipped", "Skipped by you"), ("dialing", "In progress")]
 
@@ -741,6 +776,17 @@ def history(i):
 @app.get("/live")
 def live():
     return render_template("live.html", **live_data())
+
+
+@app.post("/mode/<name>")
+def switch_mode(name):
+    """Pressing a switch flips it. Turning one off turns the other on, so one is always on and never both."""
+    if name not in MODES:
+        abort(404)
+    new = name if dial_mode() != name else next(m for m in MODES if m != name)
+    set_kv("mode", new)
+    s = live_session()
+    return back(f"{MODES[new]} is on." + (f" The session running now stays on {MODES[s['mode']]}." if s and s["mode"] != new else ""))
 
 
 # ---------- accountability settings ----------
@@ -845,7 +891,8 @@ def headset_state():
     c = one("""select c.*, d.name, d.company, d.state from calls c left join leads d on d.id=c.lead_id
                where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None
     wait = max(0, int(s["start_at"] - time.time())) if s else 0
-    return render_template("headset_state.html", s=s, c=c, wait=wait,
+    return render_template("headset_state.html", s=s, c=c, wait=wait, need=unmarked(s, c), modes=MODES,
+        results=RESULTS + (("busy",) if c and c["outcome"] == "busy" else ()),
         last=None if s else one("select * from sessions order by id desc limit 1"))
 
 
@@ -862,7 +909,7 @@ def hang_up_lead(i):
 @app.post("/calls/<int:i>/result")
 def call_result(i):
     c, out = one("select * from calls where id=?", i), request.form.get("result")
-    if c and out in ("interested", "call back", "voicemail", "do not call"):
+    if c and out in RESULTS + ("busy",):
         with lock:
             mark(c, out)
     return "", 204

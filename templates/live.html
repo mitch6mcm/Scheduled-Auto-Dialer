@@ -1,6 +1,6 @@
 <section class="status {{ 'on' if live }}">
   <div><h2>{% if live %}{{ {'calling_you':'Connecting to you','active':'Paused' if s.paused else 'Dialing','retrying':'Reconnecting'}[s.status] }}{% elif s %}Last session: {{ s.status }}{% else %}Nothing has run yet{% endif %}</h2>
-  {% if s %}<p>{{ s.list_name or 'Deleted list' }}, {{ s.created|when }}{% if s.message %}. {{ s.message }}{% endif %}</p>{% endif %}
+  {% if s %}<p>{{ s.list_name or 'Deleted list' }}, {{ s.created|when }}, {{ modes[s.mode] }}{% if s.message %}. {{ s.message }}{% endif %}</p>{% endif %}
   {% if tally %}<p>{% for t in tally %}<b>{{ t.n }}</b> {{ t.outcome }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}</div>
   {% if live %}<div class="row">
     <form method="post" action="/session/{{ 'resume' if s.paused else 'pause' }}"><button>{{ 'Resume' if s.paused else 'Pause after this call' }}</button></form>

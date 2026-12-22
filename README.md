@@ -32,6 +32,12 @@ If the page is not open and Accountability is off, the server keeps trying for a
 
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
+## Dialing modes
+Choose one on the **Calls** tab before a session starts. Turning one on turns the other off.
+
+- **Autopilot** dials the next lead by itself after every call, and hangs up on voicemail.
+- **Manual** has no voicemail detection. After each call it waits until you mark a result, then dials the next lead. On a phone, use the keypad: 1 interested, 2 call back, 3 voicemail, 4 not interested, 5 no answer, 9 do not call.
+
 ## Contacts
 The **Contacts** tab shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 

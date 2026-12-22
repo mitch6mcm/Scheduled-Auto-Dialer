@@ -2,11 +2,12 @@
 {% else %}
 {% if s.status != 'active' %}<h2>Connecting</h2><p>{{ s.message }}</p>
 {% elif wait %}<h2>First lead in {{ wait }} seconds</h2><p>You are connected. Get ready to talk.</p>
-{% elif s.paused and (not c or c.ended) %}<h2>Paused</h2>
+{% elif s.paused and (not c or c.ended) and not need %}<h2>Paused</h2>
 {% elif c %}<h2 class="lead">{{ c.name or c.phone }}</h2><p>{{ c.company or '' }} {{ c.state or '' }} {{ c.phone }}</p>
 <p><b>{% if c.outcome != 'dialing' %}{{ c.outcome|capitalize }}{% elif c.answered %}On the line{% else %}Ringing{% endif %}</b></p>
-<div class="row">{% if not c.ended %}<button data-post="/calls/{{ c.id }}/hangup">Hang up and move on</button>{% endif %}
-{% for r in ['interested','call back','voicemail','do not call'] %}<button data-post="/calls/{{ c.id }}/result" data-result="{{ r }}" {{ 'class=go-on' if c.outcome==r }}>{{ r|capitalize }}</button>{% endfor %}</div>
+{% if need %}<p class="ask">Mark this call to dial the next lead.</p>{% endif %}
+<div class="row">{% if not c.ended %}<button data-post="/calls/{{ c.id }}/hangup">{{ "Hang up" if s.mode == "manual" else "Hang up and move on" }}</button>{% endif %}
+{% for r in results %}<button data-post="/calls/{{ c.id }}/result" data-result="{{ r }}" {{ 'class=go-on' if c.outcome==r }}>{{ r|capitalize }}</button>{% endfor %}</div>
 {% else %}<h2>Starting</h2>{% endif %}
-<div class="row end"><button data-post="/session/{{ 'resume' if s.paused else 'pause' }}">{{ 'Resume' if s.paused else 'Pause after this call' }}</button><button class="stop" data-post="/session/stop">Stop session</button></div>
+<p class="end">{{ modes[s.mode] }} mode</p><div class="row"><button data-post="/session/{{ 'resume' if s.paused else 'pause' }}">{{ 'Resume' if s.paused else 'Pause after this call' }}</button><button class="stop" data-post="/session/stop">Stop session</button></div>
 {% endif %}

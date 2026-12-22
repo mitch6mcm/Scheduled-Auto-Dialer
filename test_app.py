@@ -232,3 +232,46 @@ def test_report_totals():
     x = get(view="all"); assert sum(int(v) for v in rx.findall(r"</span><b>(\d+)</b>", x)) == 6
     assert "No dials" in get(view="day", back="5") and get(view="x", back="-1") and get(view="month", back="999999")
     assert web.get("/report").status_code == 401
+
+def test_modes_never_both_never_neither():
+    on = lambda: web.get("/", **AUTH).text.split("Dialing mode")[1].split("</section>")[0].count('aria-checked="true"')
+    assert a.dial_mode() == "auto" and on() == 1
+    for press, want in (("manual", "manual"), ("manual", "auto"), ("auto", "manual"), ("auto", "auto")):
+        web.post(f"/mode/{press}", **AUTH); assert a.dial_mode() == want and on() == 1
+    assert web.post("/mode/x", **AUTH).status_code == 404
+
+def test_manual_waits_for_result_on_computer(fresh, computer):
+    a.set_kv("mode", "manual"); s = begin(); a.set_kv("mode", "auto")       # session keeps its mode
+    x = nxt(s); assert "+12125550111" in x and "machineDetection" not in x and "amd" not in x
+    c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="LEAD1", CallStatus="in-progress")
+    after(s, DialCallStatus="completed", DialCallDuration="40")
+    for _ in range(3): x = nxt(s); assert "<Pause" in x and "Dial" not in x
+    t = web.get("/headset/state?ready=1", **AUTH).text; assert "Mark this call" in t and "Not interested" in t and "Manual mode" in t
+    web.post(f"/calls/{c}/result", data={"result": "not interested"}, **AUTH); assert "+12125550112" in nxt(s)
+    assert a.one("select status from leads where phone='+12125550111'")["status"] == "done"
+    c = last()["id"]; web.post(f"/calls/{c}/result", data={"result": "call back"}, **AUTH)       # marked while still talking
+    after(s, DialCallStatus="completed", DialCallDuration="9"); assert "No more leads" in nxt(s) and last()["outcome"] == "call back"
+
+def test_manual_no_answer_still_needs_mark_and_failed_does_not(fresh, computer):
+    a.set_kv("mode", "manual"); s = begin(); nxt(s); after(s, DialCallStatus="no-answer"); assert "Dial" not in nxt(s)
+    web.post(f"/calls/{last()['id']}/result", data={"result": "no answer"}, **AUTH); assert "+12125550112" in nxt(s)
+    after(s, DialCallStatus="failed"); assert "No more leads" in nxt(s)
+
+def test_manual_on_phone(fresh, computer):
+    turn_on(); a.set_kv("mode", "manual"); s = begin(); assert s["via"] == "phone"; nxt(s); c = last()["id"]
+    after(s, DialCallStatus="completed", DialCallDuration="30"); x = nxt(s); assert "Mark this call" in x and "n=1" in x
+    x = tw(f"/twiml/next?s={s['id']}&n=1", CallSid=s["my_sid"]); assert "Gather" in x and "<Say" not in x
+    tw(f"/twiml/key?s={s['id']}&c={c}", CallSid=s["my_sid"], Digits="7"); assert "Dial" not in nxt(s)
+    hang_up(s); a.tick(time.time() + 1); s2 = a.live_session()                      # hung up without marking: asked again
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s2["my_sid"], Digits="1"); assert "Mark this call" in nxt(s2)
+    tw(f"/twiml/key?s={s['id']}&c={c}", CallSid=s2["my_sid"], Digits="4"); assert "+12125550112" in nxt(s2)
+
+def test_autopilot_goes_straight_on_when_marked(fresh, computer):
+    s = begin(); x = nxt(s); assert 'machineDetection="Enable"' in x; c = last()["id"]
+    tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress"); web.post(f"/calls/{c}/result", data={"result": "interested"}, **AUTH)
+    assert "<Pause" not in after(s, DialCallStatus="completed", DialCallDuration="30") and "+12125550112" in nxt(s)
+
+def test_adds_mode_to_old_database():
+    import sqlite3, os
+    con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db")); con.execute("alter table sessions drop column mode"); con.execute("alter table calls drop column marked"); con.commit(); con.close()
+    a.init_db(); a.init_db(); assert a.start_session(upload()) == "" and a.live_session()["mode"] == "auto"
