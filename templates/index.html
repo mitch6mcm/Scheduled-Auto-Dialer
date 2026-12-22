@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RingAt</title><link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="calls">Calls</a><a href="#leads" data-tab="leads">Leads</a><a href="#contacts" data-tab="contacts">Contacts</a><a href="#reports" data-tab="reports">Reports</a><a href="#schedule" data-tab="schedule">Schedule</a>{% if computer %}<a href="#accountability" data-tab="accountability">Accountability</a>{% endif %}<a href="#blocked" data-tab="blocked">Do not call</a>{% if computer %}<a href="#headset" data-tab="headset">Audio<span id="dot"></span><span id="dott" class="sr">not connected</span></a>{% endif %}</nav></header>
+{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="calls">Calls</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a>{% if computer %}<a href="#accountability" data-tab="accountability">Accountability</a>{% endif %}<a href="#blocked" data-tab="blocked">Do not call</a>{% if computer %}<a href="#headset" data-tab="headset">Audio<span id="dot"></span><span id="dott" class="sr">not connected</span></a>{% endif %}</nav></header>
 {% if computer %}<main id="headset" hidden><h1>Audio</h1>
 <section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Connect once so you can hear and talk. After that, leave this page open and sessions start by themselves. {{ 'If it is not connected, your mobile phone gets called.' if acct.on and acct.ok else 'No leads are called without it.' }}</p></div><button id="go" class="go">Connect audio</button><button id="off" type="button" hidden>Disconnect</button></section>
 <section><label for="mic">Microphone: what they hear</label><select id="mic"><option value="default">System default</option></select>
@@ -12,27 +12,11 @@
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
 <div data-view="calls"><h1>Calls</h1>
+<div id="live">{% include 'live.html' %}</div>
 <section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
 ('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
 ('manual','Manual','No voicemail detection. After each call you mark the result, and that dials the next lead.')] %}
 <div><div class="row between"><b id="m{{ k }}">{{ name }}</b><form method="post" action="/mode/{{ k }}"><button role="switch" aria-labelledby="m{{ k }}" aria-checked="{{ 'true' if mode == k else 'false' }}" class="switch"><span></span>{{ 'On' if mode == k else 'Off' }}</button></form></div><p>{{ text }}</p></div>{% endfor %}</div></section>
-<div id="live">{% include 'live.html' %}</div>
-{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>4</b> not interested, <b>5</b> no answer, <b>9</b> do not call. In Autopilot, press nothing and it dials the next lead. In Manual, it waits for a key.</p></section>{% endif %}</div>
-<div data-view="leads" hidden><h1>Leads</h1>
-<section><h2>Lead lists</h2>{% if lists %}<div class="scroll"><table><tr><th>List</th><th>Leads</th><th>Left to call</th><th>Call backs</th><th>Skipped</th><th></th></tr>{% for l in lists %}<tr><td><a href="#contacts" data-list="{{ l.id }}">{{ l.name }}</a></td><td>{{ l.total }}</td><td>{{ l.todo or 0 }}</td><td>{{ l.callbacks or 0 }}</td><td>{{ l.skipped or 0 }}</td><td><div class="row"><form method="post" action="/lists/{{ l.id }}/start"><button>Start now</button></form><form method="post" action="/lists/{{ l.id }}/delete" onsubmit="return confirm('Delete this list and its schedules?')"><button class="stop">Delete</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<p>No lists yet.</p>{% endif %}
-<p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
-<section><h2>Upload leads</h2><form method="post" action="/lists" enctype="multipart/form-data"><label for="n">List name</label><input id="n" name="name" placeholder="January prospects">
-<label for="f">CSV file</label><input id="f" type="file" name="file" accept=".csv" required><p>Columns: phone, name, company, state, consent.</p>
-<label class="in"><input type="checkbox" name="scrubbed" value="1" required><span>I checked this list against the National Do Not Call Registry, or it does not apply to these leads.</span></label><br><button class="go">Upload list</button></form></section></div>
-<div data-view="contacts" hidden><h1>Contacts</h1>
-<section><div class="row filters"><div><label for="cq">Search</label><input id="cq" type="search" placeholder="Name, company or phone"></div>
-<div><label for="cl">Lead list</label><select id="cl"><option value="">All lists</option>{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select></div>
-<div><label for="cs">Sort by</label><select id="cs"><option value="added">Order added</option><option value="recent">Called most recently</option><option value="most">Called the most</option><option value="least">Called the least</option></select></div></div>
-<div id="contacts"><p>Loading contacts.</p></div></section></div>
-<div data-view="reports" hidden><h1>Reports</h1>
-<div class="seg" role="group" aria-label="Time period"><button type="button" data-period="day">Today</button><button type="button" data-period="week">Week</button><button type="button" data-period="month">Month</button><button type="button" data-period="all">All time</button></div>
-<section id="report"><p>Loading report.</p></section></div>
-<div data-view="schedule" hidden><h1>Schedule</h1>
 <section><h2>Schedules</h2>{% if schedules %}<div class="scroll"><table>{% for s in schedules %}<tr><td>{{ s.name }}</td><td>{{ s.at|clock }} <small>{{ s.tz }}</small></td><td>{% if s.date %}Once, {{ s.date }}{% else %}{% for d in s.days %}{{ days[d|int] }} {% endfor %}{% endif %}</td><td>{{ 'On' if s.enabled else 'Off' }}</td><td><div class="row"><form method="post" action="/schedules/{{ s.id }}/toggle"><button>Turn {{ 'off' if s.enabled else 'on' }}</button></form><form method="post" action="/schedules/{{ s.id }}/delete"><button class="stop">Delete</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<p>No schedules yet.</p>{% endif %}</section>
 <section><h2>Schedule a session</h2>
 {% if lists %}<form method="post" action="/schedules"><label for="l">Lead list</label><select id="l" name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select>
@@ -40,7 +24,23 @@
 <label for="z">Your time zone</label><select id="z" name="tz"><option>{{ tz }}</option>{% for z in ['America/New_York','America/Chicago','America/Denver','America/Phoenix','America/Los_Angeles','America/Anchorage','Pacific/Honolulu'] if z!=tz %}<option>{{ z }}</option>{% endfor %}</select>
 <label>Repeat on</label><div>{% for d in days %}<label class="in"><input type="checkbox" name="days" value="{{ loop.index0 }}" {{ 'checked' if loop.index0<5 }}>{{ d }}</label>{% endfor %}</div>
 <label for="d">Or run once on this date (ignores the days above)</label><input id="d" type="date" name="date"><button class="go">Save schedule</button></form>
-<p>{{ 'Your audio connects about a minute early.' if computer else 'Your phone rings about a minute early.' }}</p>{% else %}<p><a href="#leads">Upload a lead list</a> first.</p>{% endif %}</section></div>
+<p>{{ 'Your audio connects about a minute early.' if computer else 'Your phone rings about a minute early.' }}</p>{% else %}<p><a href="#leads">Upload a lead list</a> first.</p>{% endif %}</section>
+<div id="recent">{% include 'recent.html' %}</div>
+{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>4</b> not interested, <b>5</b> no answer, <b>9</b> do not call. In Autopilot, press nothing and it dials the next lead. In Manual, it waits for a key.</p></section>{% endif %}</div>
+<div data-view="leads" hidden><h1>Leads</h1>
+<section><h2>Lead lists</h2>{% if lists %}<div class="scroll"><table><tr><th>List</th><th>Leads</th><th>Left to call</th><th>Call backs</th><th>Skipped</th><th></th></tr>{% for l in lists %}<tr><td><a href="#leads" data-list="{{ l.id }}">{{ l.name }}</a></td><td>{{ l.total }}</td><td>{{ l.todo or 0 }}</td><td>{{ l.callbacks or 0 }}</td><td>{{ l.skipped or 0 }}</td><td><div class="row"><form method="post" action="/lists/{{ l.id }}/start"><button>Start now</button></form><form method="post" action="/lists/{{ l.id }}/delete" onsubmit="return confirm('Delete this list and its schedules?')"><button class="stop">Delete</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<p>No lists yet.</p>{% endif %}
+<p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
+<section><details {{ 'open' if not lists }}><summary>Upload leads</summary><form method="post" action="/lists" enctype="multipart/form-data"><label for="n">List name</label><input id="n" name="name" placeholder="January prospects">
+<label for="f">CSV file</label><input id="f" type="file" name="file" accept=".csv" required><p>Columns: phone, name, company, state, consent.</p>
+<label class="in"><input type="checkbox" name="scrubbed" value="1" required><span>I checked this list against the National Do Not Call Registry, or it does not apply to these leads.</span></label><br><button class="go">Upload list</button></form></details></section>
+<section id="people"><h2>Contacts</h2><div class="row filters"><div><label for="cq">Search</label><input id="cq" type="search" placeholder="Name, company or phone"></div>
+<div><label for="cl">Lead list</label><select id="cl"><option value="">All lists</option>{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select></div>
+<div><label for="cs">Sort by</label><select id="cs"><option value="added">Order added</option><option value="recent">Called most recently</option><option value="most">Called the most</option><option value="least">Called the least</option></select></div></div>
+<div id="contacts"><p>Loading contacts.</p></div></section>
+</div>
+<div data-view="reports" hidden><h1>Reports</h1>
+<div class="seg" role="group" aria-label="Time period"><button type="button" data-period="day">Today</button><button type="button" data-period="week">Week</button><button type="button" data-period="month">Month</button><button type="button" data-period="all">All time</button></div>
+<section id="report"><p>Loading report.</p></section></div>
 {% if computer %}<div data-view="accountability" hidden><section><div class="row between"><h1>Accountability</h1><form method="post" action="/accountability/toggle"><button role="switch" aria-checked="{{ 'true' if acct.on and acct.ok else 'false' }}" class="switch"><span></span>{{ 'On' if acct.on and acct.ok else 'Off' }}</button></form></div>
 <p>If the computer is not connected when a session starts, this mobile phone gets called instead. Press 1 and the leads start ringing on that same call.</p>
 <p>If nobody picks up or presses 1, it calls again 30 seconds later. If they hang up partway, it calls right back. It keeps going until every lead that can be called has been called.</p>
@@ -48,4 +48,4 @@
 <p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} A session cannot be cancelled from the phone, only with Stop on the Calls tab. No reminder calls between 9 PM and 7:50 AM.</p></section></div>{% endif %}
 <div data-view="blocked" hidden><h1>Do not call</h1>
 <section><h2>Block numbers</h2><p>{{ dnc }} numbers blocked on every list.</p><form method="post" action="/dnc" enctype="multipart/form-data"><label for="p">Phone number</label><input id="p" name="phone"><label for="df">Or a CSV of numbers</label><input id="df" type="file" name="file" accept=".csv"><button class="go">Add to list</button></form></section></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=12"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=13"></script></html>

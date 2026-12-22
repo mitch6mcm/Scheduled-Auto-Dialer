@@ -775,7 +775,8 @@ def history(i):
 
 @app.get("/live")
 def live():
-    return render_template("live.html", **live_data())
+    d = live_data()
+    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d)}
 
 
 @app.post("/mode/<name>")

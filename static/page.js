@@ -4,7 +4,7 @@ let device, ready = false, wanted = false, connecting = false, call = null, lock
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = location.hash.slice(1);
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
   const tab = want === 'headset' && hasHeadset ? want : views.some(v => v.dataset.view === want) ? want : 'calls';
   if (hasHeadset) $('headset').hidden = tab !== 'headset';
   $('dash').hidden = tab === 'headset';
@@ -12,7 +12,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'headset') refreshState(); else if (tab === 'contacts') loadContacts(); else if (tab === 'reports') loadReport(); else refreshLive();
+  if (tab === 'headset') refreshState(); else if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else refreshLive();
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -225,8 +225,8 @@ $('dash').addEventListener('input', e => {
 });
 $('dash').addEventListener('click', async e => {
   const link = e.target.closest('[data-list]'), pg = e.target.closest('[data-page]'), b = e.target.closest('[data-history]');
-  if (link) Object.assign(find, { list: link.dataset.list, q: '', page: 1 });
-  if (pg) { find.page = pg.dataset.page; await loadContacts(); scrollTo(0, 0); }
+  if (link) { e.preventDefault(); Object.assign(find, { list: link.dataset.list, q: '', page: 1 }); await loadContacts(); $('people').scrollIntoView({ behavior: 'smooth' }); }
+  if (pg) { find.page = pg.dataset.page; await loadContacts(); $('people').scrollIntoView(); }
   if (!b) return;
   const row = b.closest('tr'), open = b.getAttribute('aria-expanded') === 'true';
   b.setAttribute('aria-expanded', !open); b.textContent = open ? 'History' : 'Hide';
@@ -258,9 +258,12 @@ setInterval(() => { if (!document.hidden && location.hash === '#reports') loadRe
 
 // ----- dialer -----
 async function refreshLive() {
-  const b = $('live');
-  if (document.hidden || $('dash').hidden || b.contains(document.activeElement)) return;
-  try { const r = await fetch('/live'); if (r.ok) b.innerHTML = await r.text(); } catch (e) {}
+  if (document.hidden || $('dash').hidden) return;
+  try {
+    const r = await fetch('/live'); if (!r.ok) return;
+    const parts = await r.json();
+    for (const id of ['live', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
+  } catch (e) {}
 }
 setInterval(refreshLive, 3000);
 // Save forms in the background: a normal page load would disconnect the headset.

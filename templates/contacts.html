@@ -3,4 +3,4 @@
 <td>{% if l.status == 'skipped' %}Skipped{% else %}{{ {'new':'Not called yet' if not l.times else 'Ready to call','retry':'Will try again','done':'Finished','callback':'Call back','dnc':'Do not call'}[l.status] }}{% endif %}{% if l.reason and l.status not in ('dnc','callback') %}<br><small>{{ l.reason|capitalize }}</small>{% endif %}</td>
 <td><button type="button" data-history="{{ l.id }}" aria-expanded="false">History</button></td></tr>{% endfor %}</table></div>
 <div class="row between pages"><p>{{ first }} to {{ last }} of {{ total }}</p><div class="row">{% if page > 1 %}<button type="button" data-page="{{ page - 1 }}">Previous</button>{% endif %}{% if last < total %}<button type="button" data-page="{{ page + 1 }}">Next</button>{% endif %}</div></div>
-{% elif filtered %}<p>No contacts match. Try a different search or list.</p>{% else %}<p>No contacts yet. <a href="#leads">Upload a lead list</a> to add some.</p>{% endif %}
+{% elif filtered %}<p>No contacts match. Try a different search or list.</p>{% else %}<p>No contacts yet. Upload a lead list to add some.</p>{% endif %}
