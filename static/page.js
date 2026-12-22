@@ -20,14 +20,10 @@ addEventListener('hashchange', () => {
 });
 
 // ----- headset -----
-function banner() {
-  if (!$('hb')) return;
-  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = ready ? 'connected' : needClick ? 'needs one click' : 'not connected';
-  $('hb').className = 'status ' + (ready ? 'on' : 'warn');
-  $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : needClick ? 'One click needed' : connecting ? 'Audio connecting' : 'Audio not connected';
-  $('hbp').dataset.off ||= $('hbp').textContent;
-  $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : needClick ? 'Click anywhere on this page so your browser lets you hear calls.' : $('hbp').dataset.off;
-  $('hbb').textContent = ready || connecting ? 'View audio' : 'Connect audio';
+function banner() {   // the dot beside Audio in the sidebar
+  if (!hasHeadset) return;
+  const t = ready ? 'connected' : needClick ? 'needs one click' : connecting ? 'connecting' : 'not connected';
+  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = t; $('dot').title = 'Audio ' + t;
 }
 const saved = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
 // Browsers can block sound on a page nobody has clicked yet. Never report ready until calls can really be heard.
@@ -267,7 +263,6 @@ async function refreshLive() {
   try { const r = await fetch('/live'); if (r.ok) b.innerHTML = await r.text(); } catch (e) {}
 }
 setInterval(refreshLive, 3000);
-$('dash').addEventListener('click', e => { if (e.target.id === 'hbb') { location.hash = 'headset'; connect(); } });
 // Save forms in the background: a normal page load would disconnect the headset.
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
