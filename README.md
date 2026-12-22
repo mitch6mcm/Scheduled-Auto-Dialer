@@ -34,7 +34,7 @@ The first time you connect, the app creates an API key named "Dialer headset pag
 On the dashboard, enter a mobile number under **Accountability**. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 
 - Not picked up, or 1 not pressed: calls again every 2 minutes.
-- Hung up partway: calls back in 30 seconds.
+- Hung up partway: calls right back, within about 5 seconds.
 - It stops when no leads can be called, at 9 PM dashboard time, or when you use Stop on the dashboard. There is no cancel key on the phone.
 - Use the On/Off switch at any time. The number is kept.
 - If voicemail answers, Twilio charges about a minute each time.

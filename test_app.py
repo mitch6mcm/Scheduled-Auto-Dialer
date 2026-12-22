@@ -158,10 +158,10 @@ def test_accountability_calls_phone_over_and_over(fresh, computer):
     assert fresh.calls.create.call_count == 41 and not a.q("select * from calls")
     s = a.live_session(); assert "Gather" in tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"])
     tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); assert "+12125550111" in nxt(s)
-    after(s, DialCallStatus="busy"); hang_up(s); a.tick(time.time() + 31)      # hangs up partway: called back
+    after(s, DialCallStatus="busy"); hang_up(s); a.tick(time.time() + 1)      # hangs up partway: called back
     s2 = a.live_session(); assert s2["my_sid"] != s["my_sid"] and rang(fresh) == CELL
     tw(f"/twiml/begin?s={s['id']}", CallSid=s2["my_sid"], Digits="1"); assert "+12125550112" in nxt(s2)
-    after(s2, DialCallStatus="busy"); hang_up(s2); n = fresh.calls.create.call_count; a.tick(time.time() + 31)
+    after(s2, DialCallStatus="busy"); hang_up(s2); n = fresh.calls.create.call_count; a.tick(time.time() + 1)
     assert not a.live_session() and fresh.calls.create.call_count == n         # leads done: calls stop
 
 def test_accountability_prefers_computer(fresh, computer):

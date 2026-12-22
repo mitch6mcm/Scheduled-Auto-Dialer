@@ -145,7 +145,7 @@ def set_kv(k, v):
 
 
 # ---------- accountability: if the computer is not connected, keep calling a mobile phone ----------
-RING_AGAIN, HUNG_UP_AGAIN = 120, 30     # seconds before calling back: not picked up / hung up mid-session
+RING_AGAIN, HUNG_UP_AGAIN = 120, 0     # seconds before calling back: not picked up / hung up mid-session
 
 
 def backup_phone():
@@ -246,7 +246,7 @@ def my_call_ended(sid, call_sid, why=""):
             else:
                 wait, force = (0, 1) if on_pc else (RING_AGAIN, 0)
             q("update sessions set status='retrying', next_try=?, force_phone=?, message=? where id=?", time.time() + wait, force,
-              f"{why}. " + ("Calling the mobile phone next." if force else f"Trying again in {wait} seconds."), sid)
+              f"{why}. " + ("Calling the mobile phone next." if force else f"Trying again in {wait} seconds." if wait else "Trying again now."), sid)
         elif s["tries"] >= MY_TRIES:
             end_session(sid, "cancelled", f"{why}. Stopped after {MY_TRIES} tries.", alert=True)
         else:
