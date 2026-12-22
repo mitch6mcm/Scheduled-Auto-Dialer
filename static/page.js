@@ -4,7 +4,7 @@ let device, ready = false, wanted = false, connecting = false, call = null, lock
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls', accountability: 'mobile' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
   const tab = want === 'headset' && hasHeadset ? want : views.some(v => v.dataset.view === want) ? want : 'calls';
   if (hasHeadset) $('headset').hidden = tab !== 'headset';
   $('dash').hidden = tab === 'headset';

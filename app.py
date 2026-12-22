@@ -825,7 +825,7 @@ def toggle_acct():
     if on and not acct()["ok"]:
         return back("Save a number and confirm it by phone first.")
     set_kv("acct_on", "1" if on else "0")
-    return back("Accountability calls are on." if on else "Accountability calls are off.")
+    return back("Mobile calls are on." if on else "Mobile calls are off.")
 
 
 @app.post("/twiml/confirm")

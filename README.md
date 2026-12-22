@@ -28,7 +28,7 @@ Leave the dialer page open on your computer. At the time you set, it connects by
 3. Pick your **Microphone** (what they hear) and **Speaker** (what you hear), and use **Play test sound** to check. Your choices are remembered.
 4. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
 
-If the page is not open and Accountability is off, the server keeps trying for about 5 minutes and then cancels. No leads are called.
+If the page is not open and Mobile is off, the server keeps trying for about 5 minutes and then cancels. No leads are called.
 
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
@@ -44,8 +44,8 @@ Choose one on the **Calls** tab before a session starts. Turning one on turns th
 ## Reports
 The **Reports** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
 
-## Accountability calls
-On the dashboard, enter a mobile number on the **Accountability** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
+## Mobile calls
+On the dashboard, enter a mobile number on the **Mobile** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 
 - Not picked up, or 1 not pressed: calls again 30 seconds later.
 - Hung up partway: calls right back, within about 5 seconds.
