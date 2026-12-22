@@ -11,12 +11,12 @@ from twilio.request_validator import RequestValidator
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    for t in "lists leads dnc schedules sessions calls".split(): a.q(f"delete from {t}")
+    for t in "lists leads dnc schedules sessions calls kv".split(): a.q(f"delete from {t}")
     c = MagicMock(); n = iter(range(1, 99))
     c.calls.create.side_effect = lambda **k: NS(sid=f"ME{next(n)}")
     c.types = {}
     c.lookups.v2.phone_numbers.side_effect = lambda p: NS(fetch=lambda fields: NS(valid=True, line_type_intelligence={"type": c.types.get(p, "landline")}))
-    monkeypatch.setattr(a, "client", c); monkeypatch.setattr(a, "hours_ok", lambda s, now=None: True)
+    monkeypatch.setattr(a, "client", c); monkeypatch.setattr(a, "headset_seen", 0.0); monkeypatch.setattr(a, "phone_hours", lambda now=None: True); monkeypatch.setattr(a, "hours_ok", lambda s, now=None: True)
     return c
 
 web = a.app.test_client()
@@ -142,3 +142,54 @@ def test_token(fresh, computer):
     a.q("delete from kv"); fresh.new_keys.create.return_value = NS(sid="SK1", secret="x" * 32)
     for _ in range(2): assert web.get("/headset/token", **AUTH).json["token"].count(".") == 2
     assert fresh.new_keys.create.call_count == 1 and web.get("/headset/token").status_code == 401
+
+CELL = "+12125550199"
+def turn_on():
+    a.set_kv("acct_phone", CELL); a.set_kv("acct_ok", CELL); a.set_kv("acct_on", "1")
+def rang(fresh): return fresh.calls.create.call_args.kwargs["to"]
+def hang_up(s): tw(f"/hook/me?s={s['id']}", CallSid=s["my_sid"])
+
+def test_accountability_calls_phone_over_and_over(fresh, computer):
+    turn_on(); a.start_session(upload())
+    for i in range(40):                                   # nobody answers: never gives up
+        s = a.live_session(); assert rang(fresh) == CELL and s["via"] == "phone"
+        hang_up(s); a.tick(time.time() + 60); assert a.live_session()["status"] == "retrying"
+        a.tick(time.time() + 121)
+    assert fresh.calls.create.call_count == 41 and not a.q("select * from calls")
+    s = a.live_session(); assert "Gather" in tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"])
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); assert "+12125550111" in nxt(s)
+    after(s, DialCallStatus="busy"); hang_up(s); a.tick(time.time() + 31)      # hangs up partway: called back
+    s2 = a.live_session(); assert s2["my_sid"] != s["my_sid"] and rang(fresh) == CELL
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s2["my_sid"], Digits="1"); assert "+12125550112" in nxt(s2)
+    after(s2, DialCallStatus="busy"); hang_up(s2); n = fresh.calls.create.call_count; a.tick(time.time() + 31)
+    assert not a.live_session() and fresh.calls.create.call_count == n         # leads done: calls stop
+
+def test_accountability_prefers_computer(fresh, computer):
+    turn_on(); a.headset_seen = time.time(); a.start_session(upload()); s = a.live_session()
+    assert rang(fresh) == "client:dialer" and "Gather" not in tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"])
+    a.headset_seen = time.time(); hang_up(s); a.headset_seen = time.time(); a.tick(time.time() + 1); assert rang(fresh) == CELL   # looked connected, did not answer
+    s = a.live_session(); hang_up(s); a.headset_seen = time.time() + 121; a.tick(time.time() + 121); assert rang(fresh) == "client:dialer"  # came back
+
+def test_accountability_off_or_unconfirmed(fresh, computer):
+    turn_on(); web.post("/accountability/toggle", **AUTH); a.start_session(upload()); assert rang(fresh) == "client:dialer"
+    a.set_kv("acct_on", "1"); a.set_kv("acct_ok", ""); assert a.backup_phone() is None
+
+def test_accountability_zero_cancels_and_night_stops(fresh, computer, monkeypatch):
+    turn_on(); a.start_session(upload()); s = a.live_session()
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="0"); hang_up(s); assert not a.live_session()
+    a.start_session(upload()); hang_up(a.live_session()); monkeypatch.setattr(a, "phone_hours", lambda now=None: False)
+    a.tick(time.time() + 121); assert not a.live_session()
+
+def test_confirming_the_phone(fresh, computer):
+    r = web.post("/accountability", data={"phone": "212-555-0199"}, follow_redirects=True, **AUTH); assert "press 1" in r.text
+    assert rang(fresh) == CELL and a.backup_phone() is None
+    n = a.get_kv("acct_code"); assert "Gather" in tw(f"/twiml/confirm?n={n}")
+    tw("/twiml/confirm?n=wrong", Digits="1"); tw(f"/twiml/confirm?n={n}", Digits="2"); assert a.backup_phone() is None
+    tw(f"/twiml/confirm?n={n}", Digits="1"); assert a.backup_phone() == CELL
+    assert 'aria-checked="true"' in web.get("/", **AUTH).text
+
+def test_upgrades_old_database():
+    import sqlite3, os
+    con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db"))
+    con.execute("alter table sessions drop column via"); con.execute("alter table sessions drop column force_phone"); con.commit(); con.close()
+    a.init_db(); a.init_db(); assert a.start_session(upload()) == "" and a.live_session()["via"] == "phone"

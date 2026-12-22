@@ -52,6 +52,7 @@ app.secret_key = E("SECRET_KEY") or os.urandom(24)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 client = Client(SID, TOKEN) if SID and TOKEN else None
 lock = threading.RLock()
+headset_seen = 0.0            # last time the page said its audio was connected
 
 NY, CH, DE, LA = "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"
 ANC, HNL = "America/Anchorage", "Pacific/Honolulu"
@@ -120,6 +121,10 @@ def init_db():
     con = sqlite3.connect(os.path.join(DATA_DIR, "dialer.db"))
     con.execute("pragma journal_mode=wal")
     con.executescript(SCHEMA)
+    if "via" not in [r[1] for r in con.execute("pragma table_info(sessions)")]:   # added after the first version
+        con.execute("alter table sessions add column via text default ''")
+        con.execute("alter table sessions add column force_phone int default 0")
+        con.commit()
     con.close()
 
 
@@ -128,6 +133,37 @@ def problems():
            ("TWILIO_ACCOUNT_SID (starts with AC, 34 characters)", re.fullmatch(r"AC[0-9a-fA-F]{32}", SID)), ("TWILIO_AUTH_TOKEN", TOKEN), ("TWILIO_NUMBER", FROM),
            ("MY_PHONE", MY_PHONE or ON_COMPUTER)] if not ok]
     return out
+
+
+def get_kv(k):
+    row = one("select v from kv where k=?", k)
+    return row["v"] if row else ""
+
+
+def set_kv(k, v):
+    q("insert or replace into kv values(?,?)", k, v)
+
+
+# ---------- accountability: if the computer is not connected, keep calling a mobile phone ----------
+RING_AGAIN, HUNG_UP_AGAIN = 120, 30     # seconds before calling back: not picked up / hung up mid-session
+
+
+def backup_phone():
+    """The mobile number to call, only if it is switched on and its owner confirmed it."""
+    p = get_kv("acct_phone")
+    return p if ON_COMPUTER and p and get_kv("acct_on") == "1" and get_kv("acct_ok") == p else None
+
+
+def phone_hours(now=None):
+    """Reminder calls only go out from 7:50 AM to 9 PM, dashboard time."""
+    t = datetime.fromtimestamp(time.time() if now is None else now, ZoneInfo(DEFAULT_TZ))
+    return 470 <= t.hour * 60 + t.minute < 1260
+
+
+def leads_left(list_id):
+    return any(hours_ok(l["state"]) for l in q("""select state from leads l where list_id=? and status in ('new','retry')
+        and phone not in (select phone from dnc) and phone not in (select phone from calls where at>? and outcome!='failed')""",
+        list_id, time.time() - REDIAL_GAP))
 
 
 # ---------- sessions ----------
@@ -172,10 +208,19 @@ def start_session(list_id, start_at=None):
 
 
 def ring_me(sid):
-    q("update sessions set status='calling_you', tries=tries+1, my_sid='', message=? where id=?",
-      "Connecting your audio" if ON_COMPUTER else "Ringing your phone", sid)
+    s, phone = one("select * from sessions where id=?", sid), backup_phone()
+    if phone and s["tries"] and time.time() > s["start_at"] and not leads_left(s["list_id"]):
+        return end_session(sid, "done", "No leads left that can be called right now.")
+    via = "computer" if ON_COMPUTER else "phone"
+    if phone and (s["force_phone"] or time.time() - headset_seen > 90):
+        if not phone_hours():
+            return end_session(sid, "cancelled", "Stopped for the night. The leads stay on the list.", alert=True)
+        via = "phone"
+    to = f"client:{ME}" if via == "computer" else phone or MY_PHONE
+    q("update sessions set status='calling_you', tries=tries+1, my_sid='', message=?, via=?, force_phone=0 where id=?",
+      "Connecting your audio" if via == "computer" else "Calling the mobile phone", via, sid)
     try:
-        c = client.calls.create(to=f"client:{ME}" if ON_COMPUTER else MY_PHONE, from_=FROM, url=f"{PUBLIC_URL}/twiml/welcome?s={sid}", timeout=25,
+        c = client.calls.create(to=to, from_=FROM, url=f"{PUBLIC_URL}/twiml/welcome?s={sid}", timeout=25,
                                 status_callback=f"{PUBLIC_URL}/hook/me?s={sid}", status_callback_event=["completed"])
         q("update sessions set my_sid=? where id=?", c.sid, sid)
     except Exception as e:
@@ -183,14 +228,26 @@ def ring_me(sid):
         my_call_ended(sid, None, f"Twilio could not reach you: {getattr(e, 'msg', e)}")
 
 
-def my_call_ended(sid, call_sid, why="Your audio was not connected" if ON_COMPUTER else "Your phone did not pick up, or your call dropped"):
+def my_call_ended(sid, call_sid, why=""):
+    global headset_seen
     with lock:
         s = one("select * from sessions where id=?", sid)
         if not s or s["status"] not in ("calling_you", "active"):
             return
         if call_sid and s["my_sid"] and call_sid != s["my_sid"]:
             return
-        if s["tries"] >= MY_TRIES:
+        on_pc = s["via"] == "computer"
+        why = why or ("The computer was not connected" if on_pc else "The phone was not answered, or the call ended")
+        if on_pc:
+            headset_seen = 0.0            # only counts as connected again once the page checks in
+        if backup_phone():                # no limit on tries: stops when the leads or the day run out
+            if s["status"] == "active":
+                wait, force = HUNG_UP_AGAIN, 0
+            else:
+                wait, force = (0, 1) if on_pc else (RING_AGAIN, 0)
+            q("update sessions set status='retrying', next_try=?, force_phone=?, message=? where id=?", time.time() + wait, force,
+              f"{why}. " + ("Calling the mobile phone next." if force else f"Trying again in {wait} seconds."), sid)
+        elif s["tries"] >= MY_TRIES:
             end_session(sid, "cancelled", f"{why}. Stopped after {MY_TRIES} tries.", alert=True)
         else:
             q("update sessions set status='retrying', next_try=?, message=? where id=?",
@@ -219,7 +276,7 @@ def next_lead(list_id, max_lookups=4):
     for l in q("select * from leads where list_id=? and status in ('new','retry') order by status='retry', id", list_id):
         if one("select 1 from dnc where phone=?", l["phone"]):
             skip(l, "do not call"); continue
-        if l["phone"] in (MY_PHONE, FROM):
+        if l["phone"] in (MY_PHONE, FROM, backup_phone()):
             skip(l, "your own number"); continue
         if one("select 1 from calls where phone=? and at>? and outcome!='failed'", l["phone"], time.time() - REDIAL_GAP):
             recent += 1; continue
@@ -283,9 +340,9 @@ def welcome():
     if not s:
         return bye()
     r = VoiceResponse()
-    if PRESS_TO_START:       # proves a person picked up, not your voicemail
+    if s["via"] == "phone" and (ON_COMPUTER or PRESS_TO_START):       # proves a person picked up, not your voicemail
         g = Gather(num_digits=1, timeout=12, action=f"/twiml/begin?s={s['id']}", finish_on_key="")
-        g.say("Your dialer is ready. Press 1 to start, or 0 to cancel.")
+        g.say("Your dialing session is ready. Press 1 to start, or 0 to cancel this session.")
         r.append(g)
         r.hangup()
     else:
@@ -303,7 +360,7 @@ def begin():
         if request.form.get("Digits") == "0":
             end_session(s["id"], "done", "You ended the session.")
             return bye("Session ended.")
-        q("update sessions set status='active', message='', tries=? where id=?", 0 if PRESS_TO_START or ON_COMPUTER else s["tries"], s["id"])
+        q("update sessions set status='active', message='', tries=? where id=?", 1 if PRESS_TO_START or ON_COMPUTER else s["tries"], s["id"])
     r = VoiceResponse()
     if time.time() < s["start_at"]:
         r.say("You are connected. Dialing starts on time.")
@@ -408,9 +465,9 @@ def after():
     if not s:
         return bye()
     r = VoiceResponse()
-    if c and c["answered"] and ON_COMPUTER and c["outcome"] != "voicemail":
+    if c and s["via"] == "computer" and c["answered"] and c["outcome"] != "voicemail":
         r.pause(length=WRAP_SECONDS)      # time to click a result
-    elif c and c["outcome"] == "answered" and not ON_COMPUTER:
+    elif c and c["outcome"] == "answered" and s["via"] != "computer":
         g = Gather(num_digits=1, timeout=WRAP_SECONDS, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
         g.say("1 interested. 2 call back. 3 voicemail. 9 do not call. 0 end session.")
         r.append(g)
@@ -585,7 +642,7 @@ def home():
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS,
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(),
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
 
@@ -595,8 +652,65 @@ def live():
     return render_template("live.html", **live_data())
 
 
+# ---------- accountability settings ----------
+def acct():
+    p = get_kv("acct_phone")
+    return dict(phone=p, on=get_kv("acct_on") == "1", ok=bool(p) and get_kv("acct_ok") == p)
+
+
+@app.post("/accountability")
+def save_acct():
+    p = norm_phone(request.form.get("phone"))
+    if not p:
+        return back("Enter a 10-digit US or Canada mobile number.")
+    if p == FROM:
+        return back("That is your Twilio number. Enter the mobile phone that should ring.")
+    if problems():
+        return back("Finish setup first: " + ", ".join(problems()))
+    if p == get_kv("acct_phone") == get_kv("acct_ok"):
+        return back("That number is already saved and confirmed.")
+    if time.time() - float(get_kv("acct_asked") or 0) < 60:
+        return back("A confirmation call just went out. Wait a minute before asking for another.")
+    set_kv("acct_phone", p); set_kv("acct_ok", ""); set_kv("acct_asked", str(time.time()))
+    set_kv("acct_code", os.urandom(8).hex())
+    try:
+        client.calls.create(to=p, from_=FROM, url=f"{PUBLIC_URL}/twiml/confirm?n={get_kv('acct_code')}", timeout=30)
+    except Exception as e:
+        set_kv("acct_asked", "0")
+        return back(f"Number saved, but Twilio could not call it: {getattr(e, 'msg', e)}")
+    return back("Calling that phone now. Answer it and press 1 to confirm.")
+
+
+@app.post("/accountability/toggle")
+def toggle_acct():
+    on = get_kv("acct_on") != "1"
+    if on and not acct()["ok"]:
+        return back("Save a number and confirm it by phone first.")
+    set_kv("acct_on", "1" if on else "0")
+    return back("Accountability calls are on." if on else "Accountability calls are off.")
+
+
+@app.post("/twiml/confirm")
+@twilio_only
+def confirm_phone():
+    n = request.args.get("n", "")
+    if not n or n != get_kv("acct_code"):
+        return bye("This request has expired.")
+    if request.form.get("Digits") == "1":
+        set_kv("acct_ok", get_kv("acct_phone")); set_kv("acct_on", "1"); set_kv("acct_code", "")
+        return bye("Confirmed. Goodbye.")
+    if request.form.get("Digits"):
+        return bye("Not confirmed. You will not get these calls.")
+    r = VoiceResponse()
+    g = Gather(num_digits=1, timeout=12, action=f"/twiml/confirm?n={n}", finish_on_key="")
+    g.say("This phone was added to a sales dialer. When a dialing session starts, it will call this phone again and again until the session is done. "
+          "Press 1 to agree. To refuse, press 2 or hang up.")
+    r.append(g)
+    r.hangup()
+    return twiml(r)
+
+
 # ---------- headset page ----------
-headset_seen = 0.0
 
 
 def api_key():

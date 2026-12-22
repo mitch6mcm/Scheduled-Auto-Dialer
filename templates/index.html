@@ -10,8 +10,13 @@
 <main id="dash"><h1>Dialer</h1><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
-{% if computer %}<section id="hb" class="status warn"><div><h2 id="hbt">Audio not connected</h2><p id="hbp">Connect before your start time and leave this page open. No leads are called without it.</p></div><button type="button" id="hbb" class="go">Connect audio</button></section>{% endif %}
+{% if computer %}<section id="hb" class="status warn"><div><h2 id="hbt">Audio not connected</h2><p id="hbp">Connect before your start time and leave this page open. {{ 'Your mobile phone gets called if it is not connected.' if acct.on and acct.ok else 'No leads are called without it.' }}</p></div><button type="button" id="hbb" class="go">Connect audio</button></section>{% endif %}
 <div id="live">{% include 'live.html' %}</div>
+{% if computer %}<section><div class="row between"><h2>Accountability</h2><form method="post" action="/accountability/toggle"><button role="switch" aria-checked="{{ 'true' if acct.on and acct.ok else 'false' }}" class="switch"><span></span>{{ 'On' if acct.on and acct.ok else 'Off' }}</button></form></div>
+<p>If the computer is not connected when a session starts, this mobile phone gets called instead. Press 1 and the leads start ringing on that same call.</p>
+<p>If nobody picks up or presses 1, it calls again every 2 minutes. If they hang up partway, it calls back in 30 seconds. It keeps going until every lead that can be called has been called.</p>
+<form method="post" action="/accountability" class="row"><label for="ap">Mobile number</label><input id="ap" name="phone" type="tel" value="{{ acct.phone[2:] }}" placeholder="(212) 555-0123" required class="tel"><button>{{ 'Change number' if acct.ok else 'Save and confirm' }}</button></form>
+<p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} To stop a session: press 0 when the call asks, or use Stop on this page. No reminder calls between 9 PM and 7:50 AM.</p></section>{% endif %}
 <div class="two"><section><h2>Schedule a session</h2>
 {% if lists %}<form method="post" action="/schedules"><label for="l">Lead list</label><select id="l" name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select>
 <label for="t">First lead is dialed at</label><input id="t" type="time" name="at" value="09:00" required>
@@ -27,4 +32,4 @@
 <p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
 <div class="two">{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>9</b> do not call, <b>0</b> end session. Press nothing and it dials the next lead.</p></section>{% endif %}
 <section><h2>Do-not-call list</h2><p>{{ dnc }} numbers blocked on every list.</p><form method="post" action="/dnc" enctype="multipart/form-data"><label for="p">Phone number</label><input id="p" name="phone"><label for="df">Or a CSV of numbers</label><input id="df" type="file" name="file" accept=".csv"><button class="go">Add to list</button></form></section></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=5"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=6"></script></html>

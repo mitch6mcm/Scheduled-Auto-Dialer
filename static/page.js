@@ -15,7 +15,8 @@ function banner() {
   if (!$('hb')) return;
   $('hb').className = 'status ' + (ready ? 'on' : 'warn');
   $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : connecting ? 'Audio connecting' : 'Audio not connected';
-  $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : 'Connect before your start time and leave this page open. No leads are called without it.';
+  $('hbp').dataset.off ||= $('hbp').textContent;
+  $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : $('hbp').dataset.off;
   $('hbb').textContent = ready || connecting ? 'View audio' : 'Connect audio';
 }
 function show(ok, title, text) {

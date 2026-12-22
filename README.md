@@ -26,9 +26,18 @@ Leave the dialer page open on your computer. At the time you set, it connects by
 3. Pick your **Microphone** (what they hear) and **Speaker** (what you hear), and use **Play test sound** to check. Your choices are remembered.
 4. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.
 
-If the page is not open, the server keeps trying for about 5 minutes and then cancels. No leads are called.
+If the page is not open and Accountability is off, the server keeps trying for about 5 minutes and then cancels. No leads are called.
 
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
+
+## Accountability calls
+On the dashboard, enter a mobile number under **Accountability**. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
+
+- Not picked up, or 1 not pressed: calls again every 2 minutes.
+- Hung up partway: calls back in 30 seconds.
+- It stops when no leads can be called, at 9 PM dashboard time, when someone presses 0 at the prompt, or when you use Stop.
+- Use the On/Off switch at any time. The number is kept.
+- If voicemail answers, Twilio charges about a minute each time.
 
 ## Test it before calling real leads
 1. Put two phones you control into `sample-leads.csv`, and keep `consent` as `yes`.
