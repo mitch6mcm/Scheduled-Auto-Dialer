@@ -4,7 +4,7 @@
 <section><label for="mic">Microphone: what they hear</label><select id="mic"><option value="default">System default</option></select>
 <div class="row"><button type="button" id="mtest">Test microphone</button><meter id="level" min="0" max="1" value="0" aria-label="Microphone level"></meter></div><p id="mmsg" role="status">Records you for 4 seconds, then plays it back.</p>
 <label for="spk">Speaker: what you hear</label><select id="spk"><option value="default">System default</option></select>
-<div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices.</p></div></section>
+<div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices. Your choices are remembered on this computer.</p></div></section>
 <section id="state"><h2>Waiting for the next session</h2></section>
 <p>You can go back to the dialer without disconnecting. Closing or reloading this tab does disconnect. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></main>{% endif %}
 <main id="dash"><h1>Dialer</h1><section id="oops" class="warn" role="alert" hidden></section>
@@ -32,4 +32,4 @@
 <p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
 <div class="two">{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>9</b> do not call. Press nothing and it dials the next lead.</p></section>{% endif %}
 <section><h2>Do-not-call list</h2><p>{{ dnc }} numbers blocked on every list.</p><form method="post" action="/dnc" enctype="multipart/form-data"><label for="p">Phone number</label><input id="p" name="phone"><label for="df">Or a CSV of numbers</label><input id="df" type="file" name="file" accept=".csv"><button class="go">Add to list</button></form></section></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=6"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=7"></script></html>

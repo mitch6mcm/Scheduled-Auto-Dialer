@@ -40,15 +40,30 @@ const pick = k => { try { return localStorage.getItem(k) || 'default'; } catch (
 const canPickSpeaker = 'setSinkId' in HTMLMediaElement.prototype;
 async function fillDevices() {
   const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.deviceId && d.label);
-  if (!all.length) return;
+  if (!all.length) {        // the browser hides device names until the microphone is allowed: show the saved choice meanwhile
+    for (const id of ['mic', 'spk']) if (pick(id) !== 'default') {
+      $(id).replaceChildren(new Option('System default', 'default'), new Option(pick(id + '-name'), pick(id)));
+      $(id).value = pick(id);
+    }
+    return false;
+  }
+  const missing = [];
   for (const [id, kind] of [['mic', 'audioinput'], ['spk', 'audiooutput']]) {
     const list = all.filter(d => d.kind === kind && d.deviceId !== 'default');
     $(id).replaceChildren(new Option('System default', 'default'), ...list.map(d => new Option(d.label, d.deviceId)));
     // browsers can hand out new ids, so match by name as well; unplugged devices fall back to the default
     const d = pick(id) !== 'default' && (list.find(d => d.deviceId === pick(id)) || list.find(d => d.label === pick(id + '-name')));
     $(id).value = d ? d.deviceId : 'default';
+    if (!d && pick(id) !== 'default') missing.push(pick(id + '-name'));
   }
-  $('amsg').textContent = canPickSpeaker ? '' : 'This browser uses your Mac sound settings for the speaker. Use Chrome to choose one here.';
+  if (missing.length) $('amsg').textContent = `Not plugged in: ${[...new Set(missing)].join(' and ')}. Using the system default until you reconnect it.`;
+  else $('amsg').textContent = canPickSpeaker ? '' : 'This browser uses your Mac sound settings for the speaker. Use Chrome to choose one here.';
+  return true;
+}
+async function unlockDevices() {   // ask for the microphone if the browser is still hiding device names
+  if (await fillDevices()) return;
+  (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop());
+  await fillDevices();
 }
 async function useDevices() {
   if (!device) return;
@@ -68,7 +83,7 @@ async function beep() {   // a short two-note chime, made here so nothing has to
   for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, 9000 * Math.min(1, i / 200, (n - i) / 2000) * Math.sin(2 * Math.PI * (i < n / 2 ? 523 : 659) * i / 16000), true);
   const a = new Audio(URL.createObjectURL(new Blob([v], { type: 'audio/wav' })));
   try {
-    if (canPickSpeaker && $('spk').value !== 'default') await a.setSinkId($('spk').value);
+    if (canPickSpeaker && $('spk').value !== 'default') { await unlockDevices(); if ($('spk').value !== 'default') await a.setSinkId($('spk').value); }
     await a.play(); $('amsg').textContent = 'Playing. If you hear nothing, pick another speaker or turn up the volume.';
   } catch (e) { $('amsg').textContent = 'Could not play sound there. Pick another speaker.'; }
 }
@@ -78,8 +93,8 @@ async function testMic() {   // stays in this browser: nothing is uploaded or sa
   $('mtest').disabled = true;
   let stream, ctx, timer;
   try {
+    await unlockDevices();
     stream = await navigator.mediaDevices.getUserMedia({ audio: $('mic').value === 'default' ? true : { deviceId: { exact: $('mic').value } } });
-    fillDevices().catch(() => {});
     ctx = new AudioContext(); await ctx.resume();
     const an = ctx.createAnalyser(), buf = new Float32Array(an.fftSize); ctx.createMediaStreamSource(stream).connect(an);
     let peak = 0;
