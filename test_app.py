@@ -195,3 +195,19 @@ def test_upgrades_old_database():
     con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db"))
     con.execute("alter table sessions drop column via"); con.execute("alter table sessions drop column force_phone"); con.commit(); con.close()
     a.init_db(); a.init_db(); assert a.start_session(upload()) == "" and a.live_session()["via"] == "phone"
+
+def test_contacts_and_history():
+    lid = upload("phone,name,company,state\n2125550111,Ann Lee,Acme 100%,NY\n2125550112,Bob <b>,Beta,NY\n"); now = time.time()
+    lead = a.one("select id from leads where name='Ann Lee'")["id"]
+    for days, out, sec in ((3, "voicemail", 6), (1, "interested", 125), (0, "failed", 0)):
+        a.q("insert into calls(lead_id,phone,outcome,duration,at) values(?,?,?,?,?)", lead, "+12125550111", out, sec, now - days * 86400)
+    get = lambda **k: web.get("/contacts", query_string=k, **AUTH).text
+    x = get(); assert "Ann Lee" in x and ">2</td>" in x and "Never" in x and "Bob &lt;b&gt;" in x and "1 to 2 of 2" in x
+    assert "Ann Lee" in get(q="(212) 555-0111") and "Bob" not in get(q="555-0111") and "Ann" in get(q="100%") and "No contacts match" in get(q="%%")
+    assert "No contacts match" in get(list="999") and get(sort="most").index("Ann") < get(sort="most").index("Bob") and get(sort="least").index("Bob") < get(sort="least").index("Ann")
+    assert "Bob" in get(page="99", list=str(lid), sort="drop table")
+    h = web.get(f"/contacts/{lead}/history", **AUTH).text
+    assert "Called 2 times" in h and "2 min 5 sec" in h and "not counted" in h and a.fulldate(now - 86400) in h and h.index("Interested") < h.index("Voicemail")
+    web.post(f"/lists/{lid}/delete", **AUTH); upload("phone,name\n2125550111,Ann Again\n"); assert ">2</td>" in get()   # history kept
+    assert web.get("/contacts").status_code == 401
+    upload("phone\n" + "".join(f"21255520{i}\n" for i in range(10, 80))); assert "Next" in get() and "51 to 71 of 71" in get(page=2)

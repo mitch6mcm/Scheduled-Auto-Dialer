@@ -32,6 +32,9 @@ If the page is not open and Accountability is off, the server keeps trying for a
 
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
+## Contacts
+The **Contacts** tab shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
+
 ## Accountability calls
 On the dashboard, enter a mobile number on the **Accountability** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 

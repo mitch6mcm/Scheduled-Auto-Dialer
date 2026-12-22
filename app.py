@@ -617,6 +617,11 @@ def when(ts):
     return datetime.fromtimestamp(ts, ZoneInfo(DEFAULT_TZ)).strftime("%b %-d, %-I:%M %p")
 
 
+@app.template_filter("fulldate")
+def fulldate(ts):
+    return datetime.fromtimestamp(ts, ZoneInfo(DEFAULT_TZ)).strftime("%a, %b %-d, %Y at %-I:%M %p")
+
+
 @app.template_filter("clock")
 def clock(hhmm):
     return datetime.strptime(hhmm, "%H:%M").strftime("%-I:%M %p")
@@ -643,6 +648,44 @@ def home():
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(),
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
+
+
+PER_PAGE = 50
+SORTS = {"added": "l.id", "recent": "last_at is null, last_at desc, l.id", "most": "times desc, l.id", "least": "times, l.id"}
+
+
+@app.get("/contacts")
+def contacts():
+    """Call counts go by phone number, so history survives deleting a list and uploading it again."""
+    a, where, args = request.args, "1=1", []
+    if a.get("list", "").isdigit():
+        where += " and l.list_id=?"; args.append(int(a["list"]))
+    text = a.get("q", "").strip()
+    if text:
+        like = "%" + re.sub(r"([%_\\])", r"\\\1", text) + "%"
+        where += " and (l.name like ? escape '\\' or l.company like ? escape '\\'"; args += [like, like]
+        digits = re.sub(r"\D", "", text)
+        if len(digits) >= 3:
+            where += " or l.phone like ?"; args.append(f"%{digits}%")
+        where += ")"
+    page = max(1, int(a["page"])) if a.get("page", "").isdigit() else 1
+    total = one(f"select count(*) n from leads l where {where}", *args)["n"]
+    page = min(page, max(1, -(-total // PER_PAGE)))
+    rows = q(f"""select l.*, s.name list_name,
+        (select count(*) from calls c where c.phone=l.phone and c.outcome!='failed') times,
+        (select max(at) from calls c where c.phone=l.phone and c.outcome!='failed') last_at
+        from leads l join lists s on s.id=l.list_id where {where} order by {SORTS.get(a.get("sort"), "l.id")} limit ? offset ?""",
+        *args, PER_PAGE, (page - 1) * PER_PAGE)
+    return render_template("contacts.html", rows=rows, total=total, page=page, first=(page - 1) * PER_PAGE + 1,
+                           last=(page - 1) * PER_PAGE + len(rows), filtered=bool(where != "1=1"))
+
+
+@app.get("/contacts/<int:i>/history")
+def history(i):
+    l = one("select * from leads where id=?", i)
+    if not l:
+        abort(404)
+    return render_template("history.html", l=l, calls=q("select * from calls where phone=? order by at desc, id desc", l["phone"]))
 
 
 @app.get("/live")

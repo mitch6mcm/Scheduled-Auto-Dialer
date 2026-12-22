@@ -12,7 +12,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'headset') refreshState(); else refreshLive();
+  if (tab === 'headset') refreshState(); else if (tab === 'contacts') loadContacts(); else refreshLive();
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -209,6 +209,36 @@ if (hasHeadset) {
     b.disabled = false; lastState = ''; refreshState();
   });
 }
+
+// ----- contacts -----
+const find = { list: '', q: '', sort: 'added', page: 1 };
+let asked = 0, typing;
+async function loadContacts() {
+  $('cq').value = find.q; $('cs').value = find.sort; $('cl').value = find.list;
+  if ($('cl').value !== find.list) { find.list = $('cl').value = ''; }     // that list was deleted
+  const mine = ++asked;
+  try {
+    const r = await fetch('/contacts?' + new URLSearchParams(find)); if (!r.ok) throw Error();
+    const h = await r.text(); if (mine === asked) $('contacts').innerHTML = h;   // ignore answers to older searches
+  } catch (e) { if (mine === asked) $('contacts').textContent = 'Could not load contacts. Check your connection and try again.'; }
+}
+$('dash').addEventListener('input', e => {
+  const k = { cq: 'q', cl: 'list', cs: 'sort' }[e.target.id]; if (!k) return;
+  find[k] = e.target.value; find.page = 1;
+  clearTimeout(typing); typing = setTimeout(loadContacts, k === 'q' ? 250 : 0);
+});
+$('dash').addEventListener('click', async e => {
+  const link = e.target.closest('[data-list]'), pg = e.target.closest('[data-page]'), b = e.target.closest('[data-history]');
+  if (link) Object.assign(find, { list: link.dataset.list, q: '', page: 1 });
+  if (pg) { find.page = pg.dataset.page; await loadContacts(); scrollTo(0, 0); }
+  if (!b) return;
+  const row = b.closest('tr'), open = b.getAttribute('aria-expanded') === 'true';
+  b.setAttribute('aria-expanded', !open); b.textContent = open ? 'History' : 'Hide';
+  if (open) return row.nextElementSibling.remove();
+  const h = document.createElement('tr'), td = h.insertCell(); h.className = 'hist'; td.colSpan = 6; td.textContent = 'Loading'; row.after(h);
+  try { const r = await fetch(`/contacts/${b.dataset.history}/history`); if (!r.ok) throw Error(); td.innerHTML = await r.text(); }
+  catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
+});
 
 // ----- dialer -----
 async function refreshLive() {
