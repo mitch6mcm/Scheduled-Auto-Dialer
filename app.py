@@ -145,7 +145,7 @@ def set_kv(k, v):
 
 
 # ---------- accountability: if the computer is not connected, keep calling a mobile phone ----------
-RING_AGAIN, HUNG_UP_AGAIN = 120, 0     # seconds before calling back: not picked up / hung up mid-session
+RING_AGAIN, HUNG_UP_AGAIN = 30, 0     # seconds before calling back: not picked up / hung up mid-session
 
 
 def backup_phone():

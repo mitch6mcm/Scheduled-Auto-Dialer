@@ -153,8 +153,8 @@ def test_accountability_calls_phone_over_and_over(fresh, computer):
     turn_on(); a.start_session(upload())
     for i in range(40):                                   # nobody answers: never gives up
         s = a.live_session(); assert rang(fresh) == CELL and s["via"] == "phone"
-        hang_up(s); a.tick(time.time() + 60); assert a.live_session()["status"] == "retrying"
-        a.tick(time.time() + 121)
+        hang_up(s); a.tick(time.time() + 20); assert a.live_session()["status"] == "retrying"
+        a.tick(time.time() + 31)
     assert fresh.calls.create.call_count == 41 and not a.q("select * from calls")
     s = a.live_session(); assert "Gather" in tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"])
     tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); assert "+12125550111" in nxt(s)
@@ -168,7 +168,7 @@ def test_accountability_prefers_computer(fresh, computer):
     turn_on(); a.headset_seen = time.time(); a.start_session(upload()); s = a.live_session()
     assert rang(fresh) == "client:dialer" and "Gather" not in tw(f"/twiml/welcome?s={s['id']}", CallSid=s["my_sid"])
     a.headset_seen = time.time(); hang_up(s); a.headset_seen = time.time(); a.tick(time.time() + 1); assert rang(fresh) == CELL   # looked connected, did not answer
-    s = a.live_session(); hang_up(s); a.headset_seen = time.time() + 121; a.tick(time.time() + 121); assert rang(fresh) == "client:dialer"  # came back
+    s = a.live_session(); hang_up(s); a.headset_seen = time.time() + 31; a.tick(time.time() + 31); assert rang(fresh) == "client:dialer"  # came back
 
 def test_accountability_off_or_unconfirmed(fresh, computer):
     turn_on(); web.post("/accountability/toggle", **AUTH); a.start_session(upload()); assert rang(fresh) == "client:dialer"
@@ -180,7 +180,7 @@ def test_accountability_no_cancel_key_and_night_stops(fresh, computer, monkeypat
     tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); after(s, DialCallStatus="completed", DialCallDuration="9", DialBridged="true")
     tw(f"/twiml/key?s={s['id']}&c={last()['id']}", CallSid=s["my_sid"], Digits="0"); assert a.live_session()
     hang_up(a.live_session()); monkeypatch.setattr(a, "phone_hours", lambda now=None: False)
-    a.tick(time.time() + 121); assert not a.live_session()
+    a.tick(time.time() + 31); assert not a.live_session()
 
 def test_confirming_the_phone(fresh, computer):
     r = web.post("/accountability", data={"phone": "212-555-0199"}, follow_redirects=True, **AUTH); assert "press 1" in r.text
