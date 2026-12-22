@@ -1,4 +1,6 @@
-# Scheduled hands-free dialer
+# RingAt
+
+A scheduled, hands-free sales dialer.
 
 Leave the dialer page open on your computer. At the time you set, it connects by itself and dials your leads one at a time while you listen to the ringing. There is nothing to answer or press. It hangs up on voicemail, busy signals and no-answers, and moves on by itself.
 

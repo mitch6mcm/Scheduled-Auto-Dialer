@@ -175,7 +175,7 @@ def end_session(sid, status, message, alert=False):
     q("update sessions set status=?, message=? where id=?", status, message, sid)
     log.info("session %s %s: %s", sid, status, message)
     if alert:
-        threading.Thread(target=send_email, args=("Dialer: session cancelled", message), daemon=True).start()
+        threading.Thread(target=send_email, args=("RingAt: session cancelled", message), daemon=True).start()
 
 
 def send_email(subject, body):
@@ -342,7 +342,7 @@ def welcome():
     r = VoiceResponse()
     if s["via"] == "phone" and (ON_COMPUTER or PRESS_TO_START):       # proves a person picked up, not your voicemail
         g = Gather(num_digits=1, timeout=12, action=f"/twiml/begin?s={s['id']}", finish_on_key="")
-        g.say("Your dialing session is ready. Press 1 to start.")
+        g.say("This is Ring At. Your dialing session is ready. Press 1 to start.")
         r.append(g)
         r.hangup()
     else:
@@ -565,7 +565,7 @@ def tick(now=None):
             err = start_session(sch["list_id"], start)
             if err:
                 log.error("schedule %s did not start: %s", sch["id"], err)
-                send_email("Dialer: scheduled session did not start", err)
+                send_email("RingAt: scheduled session did not start", err)
         for s in q("select * from sessions where status='retrying' and next_try<=?", now):
             ring_me(s["id"])
 
@@ -600,7 +600,7 @@ def guard():
         return Response("Set DASHBOARD_PASSWORD to at least 10 characters, then restart.", 503)
     a = request.authorization
     if not a or not hmac.compare_digest((a.password or "").encode(), PASSWORD.encode()):
-        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Dialer"'})
+        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="RingAt"'})
     if request.method == "POST":   # block other websites from submitting forms here
         src = request.headers.get("Origin") or request.headers.get("Referer") or ""
         if urlparse(src).netloc not in (request.host, urlparse(PUBLIC_URL).netloc):
@@ -701,7 +701,7 @@ def confirm_phone():
         return bye("Not confirmed. You will not get these calls.")
     r = VoiceResponse()
     g = Gather(num_digits=1, timeout=12, action=f"/twiml/confirm?n={n}", finish_on_key="")
-    g.say("This phone was added to a sales dialer. When a dialing session starts, it will call this phone again and again until the session is done. You cannot cancel a session from this phone. "
+    g.say("This phone was added to Ring At, a sales dialer. When a dialing session starts, it will call this phone again and again until the session is done. You cannot cancel a session from this phone. "
           "Press 1 to agree. To refuse, press 2 or hang up.")
     r.append(g)
     r.hangup()
