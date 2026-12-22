@@ -1,6 +1,6 @@
 // The dialer and headset screens share one page, so moving between them never drops the call.
 const $ = i => document.getElementById(i), hasHeadset = !!$('headset');
-let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '';
+let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
 function screen() {
   const h = hasHeadset && location.hash === '#headset';
@@ -14,10 +14,38 @@ addEventListener('hashchange', () => { screen(); scrollTo(0, 0); });
 function banner() {
   if (!$('hb')) return;
   $('hb').className = 'status ' + (ready ? 'on' : 'warn');
-  $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : connecting ? 'Audio connecting' : 'Audio not connected';
+  $('hbt').textContent = ready ? (call ? 'Audio on a session' : 'Audio connected') : needClick ? 'One click needed' : connecting ? 'Audio connecting' : 'Audio not connected';
   $('hbp').dataset.off ||= $('hbp').textContent;
-  $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : $('hbp').dataset.off;
+  $('hbp').textContent = ready ? 'Sessions start by themselves. Leave this page open.' : needClick ? 'Click anywhere on this page so your browser lets you hear calls.' : $('hbp').dataset.off;
   $('hbb').textContent = ready || connecting ? 'View audio' : 'Connect audio';
+}
+const saved = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+// Browsers can block sound on a page nobody has clicked yet. Never report ready until calls can really be heard.
+async function canPlaySound() {
+  const v = new DataView(new ArrayBuffer(844)), s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 836, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, 800, true);
+  try { await new Audio(URL.createObjectURL(new Blob([v], { type: 'audio/wav' }))).play(); return true; } catch (e) { return e.name !== 'NotAllowedError'; }
+}
+async function waitForClick() {
+  while (!(await canPlaySound())) {
+    needClick = true; $('go').disabled = false;
+    show(false, 'One click needed', 'Click anywhere on this page so your browser lets you hear calls.');
+    await new Promise(r => document.addEventListener('click', r, { once: true, capture: true }));
+  }
+  needClick = false;
+}
+async function autoConnect() {   // on opening the page, if the microphone was already allowed and nobody chose Disconnect
+  if (saved('auto') === 'off' || ready || connecting) return;
+  try { if ((await navigator.permissions.query({ name: 'microphone' })).state !== 'granted') return; } catch (e) { return; }
+  await connect();
+  if (!wanted) setTimeout(autoConnect, 15000);
+}
+async function disconnect() {
+  saved('auto', 'off'); wanted = false; ready = false;
+  try { await device.unregister(); } catch (e) {}
+  $('go').hidden = false; $('go').disabled = false; $('off').hidden = true;
+  show(false, 'Disconnected', 'Sessions will not use this computer until you connect again.'); refreshState();
 }
 function show(ok, title, text) {
   $('conn').className = 'status ' + (ok ? 'on' : 'warn');
@@ -122,11 +150,12 @@ async function connect() {
   try {
     const m = await navigator.mediaDevices.getUserMedia({ audio: pick('mic') === 'default' ? true : { deviceId: pick('mic') } });
     m.getTracks().forEach(t => t.stop());
+    await waitForClick();
     if (!device) {
       device = new Twilio.Device(await token(), { closeProtection: true, tokenRefreshMs: 60000 });
       device.audio.incoming(false);
-      device.on('registered', () => { ready = true; connecting = false; $('go').hidden = true; if (call) show(true, 'On a session'); else idle(); });
-      device.on('unregistered', () => { ready = false; if (!call) idle(); else banner(); });
+      device.on('registered', () => { ready = true; connecting = false; $('go').hidden = true; $('off').hidden = false; if (call) show(true, 'On a session'); else idle(); });
+      device.on('unregistered', () => { ready = false; if (!wanted) return; if (!call) idle(); else banner(); });
       device.on('tokenWillExpire', async () => { try { device.updateToken(await token()); } catch (e) {} });
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
@@ -137,9 +166,9 @@ async function connect() {
       });
     }
     await fillDevices(); await useDevices();
-    await device.register(); wanted = true; awake();
+    await device.register(); wanted = true; saved('auto', 'on'); awake();
   } catch (e) {
-    connecting = false; $('go').hidden = false; $('go').disabled = false;
+    connecting = needClick = false; $('go').hidden = false; $('go').disabled = false;
     show(false, 'Not connected', e.name === 'NotAllowedError' ? 'Allow the microphone for this site in your browser, then try again.'
       : e.name === 'NotFoundError' ? 'No microphone found. Plug one in and try again.' : e.message);
   }
@@ -151,7 +180,7 @@ async function refreshState() {
   } catch (e) {}
 }
 if (hasHeadset) {
-  $('go').onclick = connect; $('beep').onclick = beep; $('mtest').onclick = testMic;
+  $('go').onclick = connect; $('off').onclick = disconnect; $('beep').onclick = beep; $('mtest').onclick = testMic;
   for (const id of ['mic', 'spk']) $(id).onchange = async () => {
     try { localStorage.setItem(id, $(id).value); localStorage.setItem(id + '-name', $(id).selectedOptions[0].text); } catch (e) {}
     $('amsg').textContent = ''; await useDevices();
@@ -192,3 +221,4 @@ $('dash').addEventListener('submit', async e => {
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });
 banner(); screen();
+if (hasHeadset) autoConnect();
