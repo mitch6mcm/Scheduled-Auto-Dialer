@@ -342,7 +342,7 @@ def welcome():
     r = VoiceResponse()
     if s["via"] == "phone" and (ON_COMPUTER or PRESS_TO_START):       # proves a person picked up, not your voicemail
         g = Gather(num_digits=1, timeout=12, action=f"/twiml/begin?s={s['id']}", finish_on_key="")
-        g.say("Your dialing session is ready. Press 1 to start, or 0 to cancel this session.")
+        g.say("Your dialing session is ready. Press 1 to start.")
         r.append(g)
         r.hangup()
     else:
@@ -357,9 +357,10 @@ def begin():
         s = session_arg()
         if not s:
             return bye()
-        if request.form.get("Digits") == "0":
-            end_session(s["id"], "done", "You ended the session.")
-            return bye("Session ended.")
+        if request.form.get("Digits", "1") != "1":      # only 1 does anything: there is no cancel key
+            r = VoiceResponse()
+            r.redirect(f"/twiml/welcome?s={s['id']}")
+            return twiml(r)
         q("update sessions set status='active', message='', tries=? where id=?", 1 if PRESS_TO_START or ON_COMPUTER else s["tries"], s["id"])
     r = VoiceResponse()
     if time.time() < s["start_at"]:
@@ -469,7 +470,7 @@ def after():
         r.pause(length=WRAP_SECONDS)      # time to click a result
     elif c and c["outcome"] == "answered" and s["via"] != "computer":
         g = Gather(num_digits=1, timeout=WRAP_SECONDS, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
-        g.say("1 interested. 2 call back. 3 voicemail. 9 do not call. 0 end session.")
+        g.say("1 interested. 2 call back. 3 voicemail. 9 do not call.")
         r.append(g)
     else:
         r.pause(length=1)
@@ -485,9 +486,6 @@ def key():
         if not s:
             return bye()
         digit, c = request.form.get("Digits"), one("select * from calls where id=?", request.args.get("c", 0))
-        if digit == "0":
-            end_session(s["id"], "done", "You ended the session.")
-            return bye("Session ended.")
         outcome = {"1": "interested", "2": "call back", "3": "voicemail", "9": "do not call"}.get(digit)
         if c and outcome:
             mark(c, outcome)
@@ -703,7 +701,7 @@ def confirm_phone():
         return bye("Not confirmed. You will not get these calls.")
     r = VoiceResponse()
     g = Gather(num_digits=1, timeout=12, action=f"/twiml/confirm?n={n}", finish_on_key="")
-    g.say("This phone was added to a sales dialer. When a dialing session starts, it will call this phone again and again until the session is done. "
+    g.say("This phone was added to a sales dialer. When a dialing session starts, it will call this phone again and again until the session is done. You cannot cancel a session from this phone. "
           "Press 1 to agree. To refuse, press 2 or hang up.")
     r.append(g)
     r.hangup()

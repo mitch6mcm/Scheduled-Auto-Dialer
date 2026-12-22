@@ -174,10 +174,12 @@ def test_accountability_off_or_unconfirmed(fresh, computer):
     turn_on(); web.post("/accountability/toggle", **AUTH); a.start_session(upload()); assert rang(fresh) == "client:dialer"
     a.set_kv("acct_on", "1"); a.set_kv("acct_ok", ""); assert a.backup_phone() is None
 
-def test_accountability_zero_cancels_and_night_stops(fresh, computer, monkeypatch):
+def test_accountability_no_cancel_key_and_night_stops(fresh, computer, monkeypatch):
     turn_on(); a.start_session(upload()); s = a.live_session()
-    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="0"); hang_up(s); assert not a.live_session()
-    a.start_session(upload()); hang_up(a.live_session()); monkeypatch.setattr(a, "phone_hours", lambda now=None: False)
+    x = tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="0"); assert "/twiml/welcome" in x and a.live_session()["status"] == "calling_you"
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); after(s, DialCallStatus="completed", DialCallDuration="9", DialBridged="true")
+    tw(f"/twiml/key?s={s['id']}&c={last()['id']}", CallSid=s["my_sid"], Digits="0"); assert a.live_session()
+    hang_up(a.live_session()); monkeypatch.setattr(a, "phone_hours", lambda now=None: False)
     a.tick(time.time() + 121); assert not a.live_session()
 
 def test_confirming_the_phone(fresh, computer):

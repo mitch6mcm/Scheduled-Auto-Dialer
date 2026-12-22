@@ -35,7 +35,7 @@ On the dashboard, enter a mobile number under **Accountability**. That phone get
 
 - Not picked up, or 1 not pressed: calls again every 2 minutes.
 - Hung up partway: calls back in 30 seconds.
-- It stops when no leads can be called, at 9 PM dashboard time, when someone presses 0 at the prompt, or when you use Stop.
+- It stops when no leads can be called, at 9 PM dashboard time, or when you use Stop on the dashboard. There is no cancel key on the phone.
 - Use the On/Off switch at any time. The number is kept.
 - If voicemail answers, Twilio charges about a minute each time.
 
