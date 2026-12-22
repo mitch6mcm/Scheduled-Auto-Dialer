@@ -275,3 +275,8 @@ def test_adds_mode_to_old_database():
     import sqlite3, os
     con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db")); con.execute("alter table sessions drop column mode"); con.execute("alter table calls drop column marked"); con.commit(); con.close()
     a.init_db(); a.init_db(); assert a.start_session(upload()) == "" and a.live_session()["mode"] == "auto"
+
+def test_blocking_still_works_without_its_section(fresh):
+    lid = upload(); x = web.get("/", **AUTH).text; assert 'data-view="blocked"' not in x and "#blocked" not in x
+    web.post("/dnc", data={"phone": "2125550111"}, **AUTH)                    # the Do not call button in Recent calls
+    s = begin(); assert "+12125550112" in nxt(s) and a.one("select 1 from dnc where phone='+12125550111'")
