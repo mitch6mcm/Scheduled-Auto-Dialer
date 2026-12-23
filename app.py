@@ -587,6 +587,7 @@ def next_call():
     r.append(d)
     if s["via"] == "computer":
         ring_sound(cid, "quiet")
+    music_look()
     return twiml(r)
 
 
@@ -1433,6 +1434,7 @@ SPOTIFY_ID, SPOTIFY_SECRET = E("SPOTIFY_CLIENT_ID", "").strip(), E("SPOTIFY_CLIE
 SPOTIFY_SCOPE = "user-read-playback-state user-modify-playback-state"
 music_lock = threading.Lock()
 spotify_pass = {"token": "", "until": 0.0}
+spotify_seen = {}
 
 
 class MusicError(Exception):
@@ -1488,12 +1490,33 @@ def talking():
 
 def pause_music():
     """True if music was playing and is now paused."""
-    p = spotify("GET", "")
-    if not p or not p.get("is_playing"):
-        return False
-    spotify("PUT", "/pause")
+    p, at = spotify_seen.pop("now", (None, 0))
+    checked = bool(p and p.get("is_playing") and time.time() - at < 70)     # looked while it was ringing, so it can stop at once
+    if not checked:
+        p = spotify("GET", "")
+        if not p or not p.get("is_playing"):
+            return False
+    try:
+        spotify("PUT", "/pause")
+    except MusicError as e:
+        if checked and e.status in (403, 404):       # you stopped it yourself in the meantime
+            return False
+        raise
     set_kv("sp_paused", json.dumps([(p.get("device") or {}).get("id") or "", time.time()]))
     return True
+
+
+def music_look():
+    """While the phone rings: see what is playing, so pausing takes one step instead of two."""
+    if not (SPOTIFY_ID and get_kv("sp_refresh") and get_kv("sp_off") != "1"):
+        return
+
+    def look():
+        try:
+            spotify_seen["now"] = (spotify("GET", ""), time.time())
+        except MusicError:
+            pass
+    threading.Thread(target=look, daemon=True).start()
 
 
 def play_music():
@@ -1584,6 +1607,7 @@ def spotify_action(action):
     if action == "test":
         if not get_kv("sp_refresh"):
             return back("Connect Spotify first.")
+        spotify_seen.clear()
         if talking():
             return back("You are on a call. Try this afterwards.")
         with music_lock:

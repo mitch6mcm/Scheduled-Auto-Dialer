@@ -52,7 +52,7 @@ Under **Settings > Music**, **Connect Spotify** pauses your music when a lead pi
 1. Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) with **Web API** ticked and the redirect URI `PUBLIC_URL/music/callback`.
 2. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` on the server.
 
-**Ringing sound** turns off the ringing you hear on your computer while a lead's phone rings. The sound comes back when they pick up.
+**Ringing sound** turns off the ringing you hear on your computer while a lead's phone rings. Only the ringing tone is taken out of the sound (`static/ring.js`), so voices come through from the first word.
 
 Spotify limits new apps to 5 people and non-commercial use, so this is not something to sell without their approval.
 

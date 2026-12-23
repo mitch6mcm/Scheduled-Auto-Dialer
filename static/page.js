@@ -149,22 +149,47 @@ async function testMic() {   // stays in this browser: nothing is uploaded or sa
     clearInterval(timer); stream?.getTracks().forEach(t => t.stop()); ctx?.close(); $('level').value = 0; $('mtest').disabled = false;
   }
 }
-// Ringing turned off: no sound while a lead's phone rings. Whenever in doubt, sound is on, so you never miss a lead talking.
-let quietFor = 0, heardUpTo = 0, quietCheck;
-function hush(id) {
-  clearInterval(quietCheck); quietFor = id || 0;
-  for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = !id;
-  if (!id) return;
+// Ringing turned off: the ringing tone is taken out of the call sound (see ring.js), and voices always come through.
+// Whenever in doubt, the normal sound is on, so you never miss a lead talking.
+let quietFor = 0, heardUpTo = 0, quietCheck, gate, gateContext;
+async function gateReady() {
+  if (!gateContext) { const c = new AudioContext({ sampleRate: 48000 }); await c.audioWorklet.addModule('/static/ring.js?v=1'); gateContext = c; }
+  if (gateContext.state !== 'running') await gateContext.resume();
+}
+function normalSound() {
+  clearInterval(quietCheck); quietFor = 0;
+  for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = true;
+  if (gate) { gate.player.pause(); gate.player.srcObject = null; gate.source.disconnect(); gate.node.disconnect(); gate.copies.forEach(t => t.stop()); clearTimeout(gate.late); gate = null; }
+}
+async function hush(id) {
+  normalSound(); quietFor = id;
+  try {
+    await gateReady();
+    const mine = call?.getRemoteStream?.()?.getAudioTracks() || [];
+    if (quietFor !== id || !mine.length) return;
+    const copies = mine.map(t => t.clone()), source = gateContext.createMediaStreamSource(new MediaStream(copies)), node = new AudioWorkletNode(gateContext, 'ring-gate', { channelCount: 1, channelCountMode: 'explicit' }), to = gateContext.createMediaStreamDestination(), player = new Audio();
+    source.connect(node).connect(to); player.srcObject = to.stream;
+    if (canPickSpeaker && $('spk').value !== 'default') await player.setSinkId($('spk').value);
+    await player.play();
+    if (quietFor !== id) return copies.forEach(t => t.stop());
+    gate = { id, source, node, player, copies }; node.port.onmessage = () => { if (gate?.node === node) normalSound(); }; node.onprocessorerror = normalSound;
+    mine.forEach(t => { t.enabled = false; });
+  } catch (e) { console.error(e); if (quietFor === id) normalSound(); return; }
   const since = Date.now();
   quietCheck = setInterval(async () => {       // in case the signal that they picked up gets lost
     let still = false;
     try { const r = await fetch('/headset/ringing?c=' + id, { signal: AbortSignal.timeout(2000) }); still = r.ok && (await r.json()).ringing; } catch (e) {}
-    if (quietFor === id && (!still || Date.now() - since > 90000)) hush(false);
+    if (quietFor === id && (!still || Date.now() - since > 90000)) pickedUp();
   }, 700);
+}
+function pickedUp() {      // go back to the normal sound at the first pause, so no word is cut
+  clearInterval(quietCheck);
+  if (!gate) return normalSound();
+  gate.node.port.postMessage('answered'); gate.late ??= setTimeout(normalSound, 6000);
 }
 function ringSignal(m) {
   if (typeof m === 'string') try { m = JSON.parse(m); } catch (e) { return; }
-  if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor <= m.loud) hush(false); }
+  if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor && quietFor <= m.loud) pickedUp(); }
   if (m?.quiet > heardUpTo) hush(m.quiet);     // a late 'quiet' can not silence a call that was already answered
 }
 async function connect() {
@@ -182,14 +207,14 @@ async function connect() {
       device.on('tokenWillExpire', async () => { try { device.updateToken(await token()); } catch (e) {} });
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
-        call = c; hush(false); c.on('messageReceived', m => ringSignal(m.content));
+        call = c; normalSound(); c.on('messageReceived', m => ringSignal(m.content));
         c.on('accept', () => { show(true, 'On a session'); location.hash = 'campaigns'; });
-        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { hush(false); call = null; idle(); } });
+        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); } });
         c.accept();
       });
     }
     await fillDevices(); await useDevices();
-    await device.register(); wanted = true; saved('auto', 'on'); awake();
+    await device.register(); wanted = true; gateReady().catch(() => {}); saved('auto', 'on'); awake();
   } catch (e) {
     connecting = needClick = false; $('go').hidden = false; $('go').disabled = false;
     show(false, 'Not connected', e.name === 'NotAllowedError' ? 'Allow the microphone for this site in your browser, then try again.'

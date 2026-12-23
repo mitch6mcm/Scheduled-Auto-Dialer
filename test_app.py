@@ -772,21 +772,23 @@ class FakeSpotify:
 
 @pytest.fixture
 def sp(monkeypatch):
-    f = FakeSpotify(); monkeypatch.setattr(a, "spotify", f); monkeypatch.setattr(a, "SPOTIFY_ID", "i"); monkeypatch.setattr(a, "SPOTIFY_SECRET", "s"); a.set_kv("sp_refresh", "R"); monkeypatch.setattr(a.time, "sleep", lambda s: None)
+    f = FakeSpotify(); monkeypatch.setattr(a, "spotify", f); monkeypatch.setattr(a, "SPOTIFY_ID", "i"); monkeypatch.setattr(a, "SPOTIFY_SECRET", "s"); a.set_kv("sp_refresh", "R"); monkeypatch.setattr(a.time, "sleep", lambda s: None); a.spotify_seen.clear()
     class Now:
         def __init__(self, target, daemon=None, args=()): self.t, self.a = target, args
         def start(self): self.t(*self.a)
     monkeypatch.setattr(a.threading, "Thread", Now); return f
+def test_music_stopped_by_you_while_ringing(sp):
+    s = begin(); nxt(s); sp.playing = False; sp.fail = {"/pause": 403}; lead("in-progress"); assert sp.log == ["GET", "PUT/pause"]; sp.fail = {}; lead("completed"); assert not sp.playing and not a.get_kv("sp_error")
 def lead(st, **f): tw(f"/hook/lead?c={last()['id']}", CallSid="LEAD", CallStatus=st, **f)
 
 def test_music_follows_the_call(sp):
-    s = begin(); nxt(s); lead("ringing"); assert sp.playing and sp.log == []                          # still plays while it rings
+    s = begin(); nxt(s); lead("ringing"); assert sp.playing and sp.log == ["GET"]                     # still plays while it rings
     lead("in-progress"); assert not sp.playing; lead("in-progress"); assert sp.log.count("PUT/pause") == 1
     lead("completed", CallDuration="70"); assert sp.playing; after(s, DialCallStatus="completed", DialCallDuration="70"); assert sp.log.count("PUT/play") == 1
     nxt(s); lead("no-answer"); assert sp.playing and sp.log.count("PUT/pause") == 1                    # nobody picked up: music never stopped
 
 def test_music_leaves_your_choices_alone(sp):
-    s = begin(); nxt(s); sp.playing = False; lead("in-progress"); lead("completed"); assert not sp.playing and "PUT/play" not in sp.log       # was not playing before the call
+    sp.playing = False; s = begin(); nxt(s); lead("in-progress"); lead("completed"); assert not sp.playing and "PUT/play" not in sp.log       # was not playing before the call
     sp.playing = True; after(s, DialCallStatus="completed"); nxt(s); lead("in-progress"); assert not sp.playing; sp.playing = True; a.sync_music(); assert sp.playing       # you pressed play during the call
 
 def test_music_problems(sp):
