@@ -818,13 +818,24 @@ def test_music_connect(monkeypatch):
     with pytest.raises(a.MusicError, match="Connect Spotify again"): a.spotify("GET", "")
     assert not a.get_kv("sp_refresh")
 
+def on_pc():
+    assert a.start_session(upload()) == ""; s = a.live_session(); a.q("update sessions set via='computer' where id=?", s["id"]); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); return s
+def told(fresh): return [json.loads(k.kwargs["content"]) for k in fresh.calls.return_value.user_defined_messages.create.call_args_list]
+def ringing(): return web.get(f"/headset/ringing?c={last()['id']}", **AUTH).json
+
 def test_ringing_sound(fresh, sp):
-    msgs = lambda: [json.loads(k.kwargs["content"]) for k in fresh.calls.return_value.user_defined_messages.create.call_args_list]; is_ringing = lambda: web.get(f"/headset/ringing?c={last()['id']}", **AUTH).json["ringing"]
-    assert a.start_session(upload()) == ""; s = a.live_session(); a.q("update sessions set via='computer' where id=?", s["id"]); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1")
-    nxt(s); lead("in-progress"); assert msgs() == [] and not is_ringing(); after(s, DialCallStatus="completed"); assert "Saved" in post("/music/ringing") and 'aria-checked="false"' in web.get("/music/status", **AUTH).text
-    x = nxt(s); c = last()["id"]; assert "<Dial" in x and msgs() == [{"quiet": c}] and is_ringing(); fresh.calls.assert_called_with(s["my_sid"])
-    lead("in-progress"); assert msgs()[-1] == {"loud": c} and not is_ringing(); lead("completed"); assert msgs()[-1] == {"loud": c}
-    fresh.calls.return_value.user_defined_messages.create.side_effect = Exception("down"); assert nxt(s); post("/music/ringing"); assert not is_ringing()
+    a.set_kv("sp_off", "1"); s = on_pc(); nxt(s); lead("in-progress"); assert told(fresh) == []; after(s, DialCallStatus="completed"); assert "Saved" in post("/music/ringing") and 'aria-labelledby="rgl" aria-checked="false"' in web.get("/music/status", **AUTH).text
+    x = nxt(s); c = last()["id"]; assert "<Dial" in x and told(fresh) == [{"quiet": c, "ring": False, "wait": False}] and ringing()["ringing"]; fresh.calls.assert_called_with(s["my_sid"])
+    lead("in-progress"); assert told(fresh)[-1] == {"loud": c, "answered": True, "ding": False, "music": False} and ringing() == {"ringing": False, "answered": True, "ding": False}; lead("completed"); assert told(fresh)[-1] == {"loud": c} and not ringing()["answered"]
+    fresh.calls.return_value.user_defined_messages.create.side_effect = Exception("down"); assert nxt(s)
+
+def test_ding_after_the_music_stops(fresh, sp):
+    post("/music/ding"); assert 'aria-labelledby="dgl" aria-checked="true"' in web.get("/music/status", **AUTH).text; s = on_pc(); nxt(s); c = last()["id"]; assert told(fresh) == [{"quiet": c, "ring": True, "wait": True}]
+    lead("in-progress"); assert told(fresh)[1:] == [{"loud": c, "answered": True, "ding": True, "music": True}, {"calm": c}] and not sp.playing
+    lead("completed"); after(s, DialCallStatus="completed"); sp.playing = False; nxt(s); c = last()["id"]; lead("in-progress"); assert {"loud": c, "answered": True, "ding": True, "music": False} in told(fresh)      # nothing playing: no waiting
+
+def test_spotify_down_never_keeps_a_lead_waiting(fresh, sp):
+    s = on_pc(); nxt(s); sp.fail = {"/pause": 500}; lead("in-progress"); assert told(fresh)[-1] == {"calm": last()["id"]}
 
 def test_ringing_stays_on_a_mobile(fresh, sp):
-    post("/music/ringing"); s = begin(); a.q("update sessions set via='phone' where id=?", s["id"]); nxt(s); lead("in-progress"); fresh.calls.return_value.user_defined_messages.create.assert_not_called()
+    post("/music/ringing"); post("/music/ding"); s = begin(); a.q("update sessions set via='phone' where id=?", s["id"]); nxt(s); lead("in-progress"); fresh.calls.return_value.user_defined_messages.create.assert_not_called()

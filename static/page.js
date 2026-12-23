@@ -149,49 +149,70 @@ async function testMic() {   // stays in this browser: nothing is uploaded or sa
     clearInterval(timer); stream?.getTracks().forEach(t => t.stop()); ctx?.close(); $('level').value = 0; $('mtest').disabled = false;
   }
 }
-// Ringing turned off: the ringing tone is taken out of the call sound (see ring.js), and voices always come through.
-// Whenever in doubt, the normal sound is on, so you never miss a lead talking.
+// The sound while a lead's phone rings goes through ring.js. It can take out the ringing, and hold their first word until
+// the music is off and the ding has played. Whenever in doubt, the normal sound is on, so you never miss a lead talking.
 let quietFor = 0, heardUpTo = 0, quietCheck, gate, gateContext;
 async function gateReady() {
-  if (!gateContext) { const c = new AudioContext({ sampleRate: 48000 }); await c.audioWorklet.addModule('/static/ring.js?v=1'); gateContext = c; }
+  if (!gateContext) { const c = new AudioContext({ sampleRate: 48000 }); await c.audioWorklet.addModule('/static/ring.js?v=2'); gateContext = c; }
   if (gateContext.state !== 'running') await gateContext.resume();
 }
 function normalSound() {
   clearInterval(quietCheck); quietFor = 0;
   for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = true;
-  if (gate) { gate.player.pause(); gate.player.srcObject = null; gate.source.disconnect(); gate.node.disconnect(); gate.copies.forEach(t => t.stop()); clearTimeout(gate.late); gate = null; }
+  if (gate) { gate.player.pause(); gate.player.srcObject = null; gate.source.disconnect(); gate.node.disconnect(); gate.copies.forEach(t => t.stop()); gate.timers.forEach(clearTimeout); gate = null; }
 }
-async function hush(id) {
-  normalSound(); quietFor = id;
+async function toSpeaker() {     // a place to play sound, on the speaker you chose
+  const to = gateContext.createMediaStreamDestination(), player = new Audio(); player.srcObject = to.stream;
+  if (canPickSpeaker && $('spk') && $('spk').value !== 'default') await player.setSinkId($('spk').value);
+  await player.play(); return { to, player };
+}
+function ding(to) {              // two quick notes, a quarter of a second
+  const now = gateContext.currentTime;
+  for (const [f, at, len] of [[1047, 0, .12], [1568, .09, .2]]) {
+    const o = gateContext.createOscillator(), v = gateContext.createGain(); o.frequency.value = f;
+    v.gain.setValueAtTime(0, now + at); v.gain.linearRampToValueAtTime(.25, now + at + .008); v.gain.exponentialRampToValueAtTime(.001, now + at + len);
+    o.connect(v).connect(to); o.start(now + at); o.stop(now + at + len + .02);
+  }
+}
+async function hush(m) {
+  const id = m.quiet; normalSound(); quietFor = id;
   try {
     await gateReady();
     const mine = call?.getRemoteStream?.()?.getAudioTracks() || [];
     if (quietFor !== id || !mine.length) return;
-    const copies = mine.map(t => t.clone()), source = gateContext.createMediaStreamSource(new MediaStream(copies)), node = new AudioWorkletNode(gateContext, 'ring-gate', { channelCount: 1, channelCountMode: 'explicit' }), to = gateContext.createMediaStreamDestination(), player = new Audio();
-    source.connect(node).connect(to); player.srcObject = to.stream;
-    if (canPickSpeaker && $('spk').value !== 'default') await player.setSinkId($('spk').value);
-    await player.play();
-    if (quietFor !== id) return copies.forEach(t => t.stop());
-    gate = { id, source, node, player, copies }; node.port.onmessage = () => { if (gate?.node === node) normalSound(); }; node.onprocessorerror = normalSound;
+    const copies = mine.map(t => t.clone()), source = gateContext.createMediaStreamSource(new MediaStream(copies));
+    const node = new AudioWorkletNode(gateContext, 'ring-gate', { channelCount: 1, channelCountMode: 'explicit', processorOptions: { ring: m.ring, wait: m.wait } }), { to, player } = await toSpeaker();
+    if (quietFor !== id) { player.pause(); return copies.forEach(t => t.stop()); }
+    source.connect(node).connect(to);
+    gate = { id, to, source, node, player, copies, timers: [] }; node.port.onmessage = () => { if (gate?.node === node) normalSound(); }; node.onprocessorerror = normalSound;
     mine.forEach(t => { t.enabled = false; });
   } catch (e) { console.error(e); if (quietFor === id) normalSound(); return; }
   const since = Date.now();
   quietCheck = setInterval(async () => {       // in case the signal that they picked up gets lost
-    let still = false;
-    try { const r = await fetch('/headset/ringing?c=' + id, { signal: AbortSignal.timeout(2000) }); still = r.ok && (await r.json()).ringing; } catch (e) {}
-    if (quietFor === id && (!still || Date.now() - since > 90000)) pickedUp();
+    let s = {};
+    try { const r = await fetch('/headset/ringing?c=' + id, { signal: AbortSignal.timeout(2000) }); if (r.ok) s = await r.json(); } catch (e) {}
+    if (quietFor === id && (!s.ringing || Date.now() - since > 90000)) pickedUp(s);
   }, 700);
 }
-function pickedUp() {      // go back to the normal sound at the first pause, so no word is cut
+function pickedUp(m) {           // music off, then the ding, then their first word
   clearInterval(quietCheck);
-  if (!gate) return normalSound();
-  gate.node.port.postMessage('answered'); gate.late ??= setTimeout(normalSound, 6000);
+  const g = gate; if (!g || g.up) return g || normalSound();
+  g.up = true; g.node.port.postMessage('hold');
+  const later = (f, ms) => g.timers.push(setTimeout(() => { if (gate === g) f(); }, ms));
+  const speak = () => { g.node.port.postMessage('answered'); later(normalSound, 20000); };
+  g.calm = () => { g.calm = null; if (m.ding) { ding(g.to); later(speak, 260); } else speak(); };
+  if (m.music) later(() => g.calm?.(), 1500); else g.calm();         // Spotify gets a second and a half at most
 }
 function ringSignal(m) {
   if (typeof m === 'string') try { m = JSON.parse(m); } catch (e) { return; }
-  if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor && quietFor <= m.loud) pickedUp(); }
-  if (m?.quiet > heardUpTo) hush(m.quiet);     // a late 'quiet' can not silence a call that was already answered
+  if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor && quietFor <= m.loud) m.answered ? pickedUp(m) : normalSound(); }
+  if (m?.calm && gate?.id === m.calm && gate.up) gate.timers.push(setTimeout(() => gate?.id === m.calm && gate.calm?.(), 250));      // the sound itself stops a moment after Spotify says so
+  if (m?.quiet > heardUpTo) hush(m);           // a late 'quiet' can not touch a call that was already answered
 }
+document.addEventListener('click', async e => {
+  if (e.target.id !== 'dingtest') return;
+  try { await gateReady(); const { to, player } = await toSpeaker(); ding(to); setTimeout(() => player.pause(), 1500); } catch (x) { console.error(x); }
+});
 async function connect() {
   if (ready || connecting) return;
   connecting = true; $('go').disabled = true; show(false, 'Connecting');
