@@ -567,3 +567,13 @@ def test_profile_that_refuses_numbers(tel):
 def test_other_registrations_still_report_a_refusal(tel):
     post("/numbers/register/cnam", display="Mitch"); next(iter(tel.products.values())).nums.refuse = True
     tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "Caller ID name did not go through" in post("/numbers/register/cnam")
+
+def test_list_csv_file():
+    raw = "Phone,Name,Notes\n2125550111,Ann <b>,=1+1\n2125550111,Ann again,dup\nbad,Nobody,x\n"
+    lid = upload(raw); x = web.get(f"/lists/{lid}/file", **AUTH).text; assert "3 rows" in x and "Ann &lt;b&gt;" in x and "Nobody" in x and "Notes" in x and "exactly as you uploaded" in x
+    r = web.get(f"/lists/{lid}/file.csv", **AUTH); assert r.data.decode() == raw and "attachment" in r.headers["Content-Disposition"] and "l.csv" in r.headers["Content-Disposition"]
+    assert ">l.csv</button>" in web.get("/", **AUTH).text and web.get(f"/lists/{lid}/file").status_code == 401 and web.get("/lists/9999/file", **AUTH).status_code == 404
+    a.q("delete from list_files"); a.q("update lists set name='Old & list.csv' where id=?", lid); x = web.get(f"/lists/{lid}/file", **AUTH).text; assert "1 row." in x and "rebuilt" in x and "Old  list.csv" in x
+    assert web.get(f"/lists/{lid}/file.csv", **AUTH).data.decode().splitlines()[1].startswith("2125550111,Ann")
+    big = upload("phone\n" + "".join(f"21255{50000 + i}\n" for i in range(450))); x = web.get(f"/lists/{big}/file?page=3", **AUTH).text; assert "401 to 450 of 450" in x and "Next" not in x
+    web.post(f"/lists/{big}/delete", **AUTH); assert not a.q("select 1 from list_files")

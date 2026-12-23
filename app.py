@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import phonenumbers
 from phonenumbers import geocoder
 from flask import Flask, Response, abort, flash, redirect, render_template, request
+from werkzeug.http import dump_options_header
 from twilio.base.exceptions import TwilioRestException
 from twilio.jwt.access_token import AccessToken
 from twilio.jwt.access_token.grants import VoiceGrant
@@ -100,6 +101,7 @@ create table if not exists sessions(id integer primary key, list_id int, status 
 create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
   answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
 create table if not exists kv(k text primary key, v text);
+create table if not exists list_files(list_id integer primary key, name text, data blob);
 create table if not exists numbers(phone text primary key, sid text, callback int default 0);
 create table if not exists pools(id integer primary key, name text, match_area int default 0);
 create table if not exists pool_numbers(pool_id int, phone text, primary key(pool_id, phone));
@@ -860,7 +862,8 @@ def home():
                                   "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
         return out
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
-                 sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
+                 sum(d.status='callback') callbacks,
+                 (select name from list_files where list_id=l.id) file from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         campaigns=campaigns(),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
@@ -1508,7 +1511,10 @@ def back(msg=""):
 
 
 def read_csv(f):
-    raw = f.read()
+    return parse_csv(f.read())
+
+
+def parse_csv(raw):
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -1529,8 +1535,9 @@ def add_list():
         return back("Choose a CSV file first.")
     if not request.form.get("scrubbed"):
         return back("Please confirm the Do Not Call check before uploading.")
+    raw = f.read()
     try:
-        rows = read_csv(f)
+        rows = parse_csv(raw)
     except csv.Error:
         rows = []
     if len(rows) < 2:
@@ -1541,6 +1548,7 @@ def add_list():
         return back("No phone column found. The first row needs a heading called phone.")
     with lock:
         lid = q("insert into lists(name,created) values(?,?)", request.form.get("name", "").strip() or f.filename, time.time())
+        q("insert or replace into list_files values(?,?,?)", lid, os.path.basename(f.filename.replace("\\", "/"))[:120], raw)
         good, bad, dup, nostate, batch, seen = 0, 0, 0, 0, [], set()
         for row in rows[1:]:
             if not any(x.strip() for x in row):
@@ -1567,6 +1575,43 @@ def add_list():
     return back(msg)
 
 
+def list_file(i):
+    """(file name, bytes, is it the file you uploaded). Lists from before files were kept are rebuilt from their contacts."""
+    l = one("select * from lists where id=?", i)
+    if not l:
+        abort(404)
+    f = one("select * from list_files where list_id=?", i)
+    if f:
+        return f["name"], f["data"], True
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["phone", "name", "company", "state", "consent"])
+    safe = lambda v: "'" + v if v and v[0] in "=+-@" else v
+    for d in q("select * from leads where list_id=? order by id", i):
+        w.writerow([d["phone"][2:], safe(d["name"]), safe(d["company"]), d["state"], "yes" if d["consent"] else ""])
+    return (re.sub(r"[^\w .-]", "", l["name"]).strip() or "leads").removesuffix(".csv") + ".csv", out.getvalue().encode(), False
+
+
+@app.get("/lists/<int:i>/file")
+def view_file(i):
+    name, raw, original = list_file(i)
+    try:
+        rows = [r for r in parse_csv(raw) if any(c.strip() for c in r)]
+    except csv.Error:
+        rows = []
+    page = min(int(request.args["page"]), 10 ** 6) if re.fullmatch(r"[1-9]\d{0,8}", request.args.get("page", "")) else 1
+    body, size = rows[1:], 200
+    page = min(page, max(1, -(-len(body) // size)))
+    return render_template("file.html", i=i, name=name, original=original, head=rows[0] if rows else [], total=len(body), page=page,
+                           first=(page - 1) * size + 1, rows=body[(page - 1) * size:page * size])
+
+
+@app.get("/lists/<int:i>/file.csv")
+def download_file(i):
+    name, raw, _ = list_file(i)
+    return Response(raw, mimetype="text/csv", headers={"X-Content-Type-Options": "nosniff"} | dict([("Content-Disposition", dump_options_header("attachment", {"filename": name}))]))
+
+
 @app.post("/lists/<int:i>/delete")
 def del_list(i):
     s = live_session()
@@ -1576,6 +1621,7 @@ def del_list(i):
     q("delete from campaign_leads where lead_id in (select id from leads where list_id=?)", i)
     q("delete from leads where list_id=?", i)
     q("delete from lists where id=?", i)
+    q("delete from list_files where list_id=?", i)
     return back("List deleted. The call log and do-not-call list are kept.")
 
 

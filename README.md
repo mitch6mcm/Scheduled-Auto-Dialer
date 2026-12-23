@@ -47,6 +47,8 @@ On the **Settings** tab, turn results on or off and add up to 12 of your own. Do
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
 ## Contacts
+Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to open and download the file you uploaded.
+
 **Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
 ## Reports

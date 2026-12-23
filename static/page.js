@@ -271,6 +271,16 @@ $('dash').addEventListener('click', e => {
 });
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 
+// ----- the CSV file behind a list -----
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-file]'), box = $('file');
+  if (e.target.id === 'fclose' || e.target === box) return box.close();
+  if (!b) return;
+  if (!box.open) { box.textContent = 'Opening the file.'; box.showModal(); }
+  await fill('file', `/lists/${b.dataset.file}/file?page=${b.dataset.fpage || 1}`);
+  if (!$('fclose')) { const c = document.createElement('button'); c.id = 'fclose'; c.textContent = 'Close'; box.append(' ', c); }
+});
+
 // ----- reports -----
 const rep = { view: 'day', back: 0 };
 let repAsked = 0;
