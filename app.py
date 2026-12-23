@@ -1657,7 +1657,7 @@ def spotify_action(action):
 
 
 PER_PAGE = 50
-SORTS = {"added": "l.id", "recent": "last_at is null, last_at desc, l.id", "most": "times desc, l.id", "least": "times, l.id"}
+SORTS = {"added": "l.id", "name": "l.name='', l.name collate nocase, l.id", "company": "l.company='', l.company collate nocase, l.name collate nocase, l.id", "recent": "last_at is null, last_at desc, l.id", "most": "times desc, l.id", "least": "times, l.id"}
 
 
 def contact_filter(a):
@@ -2316,7 +2316,7 @@ def parse_csv(raw):
 
 COLUMNS = {"phone": ("phone", "phonenumber", "number", "mobile", "cell", "telephone", "businessphone", "workphone", "directphone", "mobilephone"),
            "name": ("name", "fullname", "contact", "contactname"), "first": ("firstname", "first"), "last": ("lastname", "last"),
-           "company": ("company", "companyname", "business", "businessname", "organization"),
+           "company": ("company", "companyname", "business", "businessname", "organization", "organizationname", "organisation", "account", "accountname", "firm", "firmname", "employer", "dba", "agency", "brokerage"),
            "state": ("state", "region", "province"), "consent": ("consent", "optin", "optedin")}
 
 
@@ -2324,6 +2324,24 @@ def find_columns(first):
     """Which column holds the phone, name and so on, from the headings in the first row."""
     head = [re.sub(r"[^a-z]", "", h.lower()) for h in first]
     return {k: next((head.index(a) for a in names if a in head), None) for k, names in COLUMNS.items()}
+
+
+def fill_companies():
+    """Once: lists uploaded before RingAt knew a heading (Account Name, for example) get their companies from the saved file."""
+    if get_kv("companies_filled"):
+        return
+    for f in q("select f.list_id, f.data from list_files f where exists(select 1 from leads where list_id=f.list_id and company='')"):
+        try:
+            rows = parse_csv(f["data"])
+            col = find_columns(rows[0]) if rows else {}
+            if col.get("company") is None or col.get("phone") is None:
+                continue
+            top = max(col["company"], col["phone"])
+            many("update leads set company=? where list_id=? and phone=? and company=''",
+                 [(r[col["company"]].strip(), f["list_id"], norm_phone(r[col["phone"]])) for r in rows[1:] if len(r) > top and r[col["company"]].strip()])
+        except Exception:
+            log.exception("could not read companies from list %s", f["list_id"])
+    set_kv("companies_filled", "1")
 
 
 @app.post("/lists")
@@ -2585,5 +2603,6 @@ def export():
 
 init_db()
 load_settings()
+fill_companies()
 if E("RUN_SCHEDULER", "yes") == "yes":
     threading.Thread(target=run_scheduler, daemon=True).start()

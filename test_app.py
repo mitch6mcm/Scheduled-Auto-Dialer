@@ -842,3 +842,13 @@ def test_ringing_stays_on_a_mobile(fresh, sp):
 
 def test_open_page_notices_an_update():
     r = web.get("/", **AUTH); v = r.headers["X-Page"]; assert f'page.js?v={v}" data-v="{v}"' in r.text and web.get("/headset/state", **AUTH).headers["X-Page"] == v == a.page_version()
+
+def test_name_and_company_are_separate():
+    lid = upload("phone,name,company,state\n2125550111,Zed,Beta Co,NY\n2125550112,Amy,alpha LLC,NY\n2125550113,Moe,,NY\n"); g = lambda **k: web.get("/contacts", query_string={"list": lid, **k}, **AUTH).text; x = g()
+    assert "<th>Name</th><th>Company</th>" in x and '<td data-label="Company">Beta Co</td>' in x and "Not given" in x
+    assert re.findall(r">(Zed|Amy|Moe)</button>", g(sort="company")) == ["Amy", "Zed", "Moe"] and re.findall(r">(Zed|Amy|Moe)</button>", g(sort="name")) == ["Amy", "Moe", "Zed"]
+    p = web.get(f"/contacts/{a.one('select id from leads where name=?', 'Zed')['id']}", **AUTH).text; assert "<dt>Name</dt><dd>Zed</dd></div><div><dt>Company</dt><dd>Beta Co</dd>" in p
+
+def test_companies_from_older_files():
+    lid = upload("Phone,Name,Account Name,State\n2125550111,Ann,Acme,NY\n2125550112,Bob,,NY\n"); f = lambda: [r["company"] for r in a.q("select company from leads where list_id=? order by id", lid)]; assert f() == ["Acme", ""]
+    a.q("update leads set company=''"); a.set_kv("companies_filled", ""); a.fill_companies(); assert f() == ["Acme", ""]; a.q("update leads set company=''"); a.fill_companies(); assert f() == ["", ""]

@@ -347,7 +347,7 @@ $('dash').addEventListener('click', async e => {
   const row = b.closest('tr'), open = b.getAttribute('aria-expanded') === 'true';
   b.setAttribute('aria-expanded', !open); b.textContent = open ? 'History' : 'Hide';
   if (open) return row.nextElementSibling.remove();
-  const h = document.createElement('tr'), td = h.insertCell(); h.className = 'hist'; td.colSpan = 7; td.textContent = 'Loading'; row.after(h);
+  const h = document.createElement('tr'), td = h.insertCell(); h.className = 'hist'; td.colSpan = 8; td.textContent = 'Loading'; row.after(h);
   try { const r = await fetch(`/contacts/${b.dataset.history}/history`); if (!r.ok) throw Error(); td.innerHTML = await r.text(); }
   catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
 });

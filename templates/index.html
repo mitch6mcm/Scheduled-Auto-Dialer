@@ -36,7 +36,7 @@
 <label class="in"><input type="checkbox" name="scrubbed" value="1" required><span>I checked this list against the National Do Not Call Registry, or it does not apply to these leads.</span></label><br><button class="go">Upload list</button></form></details></section>
 <section id="people"><h2>Contacts</h2><div class="row filters"><div><label for="cq">Search</label><input id="cq" type="search" placeholder="Name, company or phone"></div>
 <div><label for="cl">List or campaign</label><select id="cl"><option value="">All lists</option>{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}{% for c in campaigns if c.picked %}<option value="c{{ c.id }}">Campaign: {{ c.title }}</option>{% endfor %}</select></div>
-<div><label for="cs">Sort by</label><select id="cs"><option value="added">Order added</option><option value="recent">Called most recently</option><option value="most">Called the most</option><option value="least">Called the least</option></select></div></div>
+<div><label for="cs">Sort by</label><select id="cs"><option value="added">Order added</option><option value="name">Name, A to Z</option><option value="company">Company, A to Z</option><option value="recent">Called most recently</option><option value="most">Called the most</option><option value="least">Called the least</option></select></div></div>
 <div id="contacts"><p>Loading contacts.</p></div>
 <form method="post" action="/campaigns/pick" id="pickform" hidden><input type="hidden" name="ids" id="pids"><b id="pcount"></b>
 <div><label for="pc">Add to</label><select id="pc" name="campaign"><option value="new">New campaign</option>{% for c in campaigns if c.picked %}<option value="{{ c.id }}">{{ c.title }}</option>{% endfor %}</select></div>

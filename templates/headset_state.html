@@ -2,7 +2,7 @@
 {% if s.status != 'active' %}<h2>Connecting</h2><p>{{ s.message }}</p>
 {% elif wait %}<h2>First lead in {{ wait }} seconds</h2><p>You are connected. Get ready to talk.</p>
 {% elif s.paused and (not c or c.ended) and not need %}<h2>Paused</h2>
-{% elif c %}<h2 class="lead">{{ c.name or c.phone }}</h2>{% if c.lead_id %}<p><button type="button" class="link file" data-contact="{{ c.lead_id }}">See their profile</button></p>{% endif %}{% if about %}<p class="about">{{ about }}</p>{% endif %}<p>{{ c.company or '' }} {{ c.state or '' }} {{ c.phone }}</p>
+{% elif c %}<h2 class="lead">{{ c.name or c.phone }}</h2>{% if c.company %}<p class="firm">{{ c.company }}</p>{% endif %}{% if c.lead_id %}<p><button type="button" class="link file" data-contact="{{ c.lead_id }}">See their profile</button></p>{% endif %}{% if about %}<p class="about">{{ about }}</p>{% endif %}<p>{{ c.phone|tel }}{% if c.state %}, {{ c.state }}{% endif %}</p>
 <p><b>{% if c.outcome != 'dialing' %}{{ c.outcome|label }}{% elif c.answered %}On the line{% else %}Ringing{% endif %}</b></p>
 {% if need %}<p class="ask">Mark this call to dial the next lead.</p>{% endif %}
 <div class="row">{% if not c.ended %}<button data-post="/calls/{{ c.id }}/hangup">{{ "Hang up" if s.mode == "manual" else "Hang up and move on" }}</button>{% endif %}
