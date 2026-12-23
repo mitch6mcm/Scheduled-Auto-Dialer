@@ -48,6 +48,7 @@ DATA_DIR = E("DATA_DIR", ".")
 # Past results never stop a lead from being called again. Only these do: a do-not-call request, and a number that was
 # ruled out (cell phone without consent, invalid, or your own).
 CALLABLE = "(status!='dnc' and (status!='skipped' or reason='failed'))"
+NEVER_CALLED = "phone not in (select phone from calls where outcome!='failed')"      # calls that did not go through do not count
 DAILY_CAP, CAP_STATES = 3, ("FL", "MD", "OK")     # these states limit sales calls to 3 in 24 hours to the same person
 MY_TRIES = 15 if ON_COMPUTER else 3   # about 5 minutes of trying to reach the headset page
 LIVE = ("calling_you", "active", "retrying")
@@ -142,7 +143,7 @@ def init_db():
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
                              ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
                              ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''"),
-                             ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
+                             ("schedules", "fresh", "int default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -212,11 +213,11 @@ def who_sql(list_id, campaign=0):
     return "list_id=?", list_id
 
 
-def lead_queue(list_id, campaign=0, session=0):
+def lead_queue(list_id, campaign=0, session=0, fresh=0):
     """Everyone still to call in this session: never called first, then whoever was called longest ago."""
     where, arg = who_sql(list_id, campaign)
     return q(f"""select * from leads where {where} and {CALLABLE} and phone not in (select phone from dnc)
-        and phone not in (select phone from calls where session_id=?)
+        and phone not in (select phone from calls where session_id=?) {"and " + NEVER_CALLED if fresh else ""}
         order by coalesce((select max(at) from calls c where c.phone=leads.phone), 0), id""", arg, session)
 
 
@@ -226,7 +227,7 @@ def capped(l):
 
 
 def leads_left(s):
-    return any(hours_ok(l["state"]) and not capped(l) for l in lead_queue(s["list_id"], s["campaign_id"], s["id"]))
+    return any(hours_ok(l["state"]) and not capped(l) for l in lead_queue(s["list_id"], s["campaign_id"], s["id"], s["fresh"]))
 
 
 def reached_limit(s):
@@ -358,9 +359,9 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
             list_id, max_leads = c["list_id"], c["max_leads"]
         if not (c and c["picked"]) and not one("select 1 from lists where id=?", list_id):
             return "That list no longer exists."
-        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title,pool_id) values(?,?,?,?,?,?,?,?,?)",
+        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title,pool_id,fresh) values(?,?,?,?,?,?,?,?,?,?)",
                 list_id, "calling_you", start_at or time.time(), time.time(), dial_mode(), campaign, max_leads, c["name"] if c else "",
-                (c and c["pool_id"]) or default_pool())
+                (c and c["pool_id"]) or default_pool(), c["fresh"] if c else 0)
         ring_me(sid)
         return ""
 
@@ -427,11 +428,11 @@ def line_type(lead):
     return kind
 
 
-def next_lead(list_id, campaign=0, session=0, max_lookups=4):
+def next_lead(list_id, campaign=0, session=0, fresh=0, max_lookups=4):
     """Returns (lead, None), or (None, reason). Reason 'more' means ask again."""
     lookups = later = over = 0
     skip = lambda l, why: q("update leads set status='skipped', reason=? where id=?", why, l["id"])
-    for l in lead_queue(list_id, campaign, session):
+    for l in lead_queue(list_id, campaign, session, fresh):
         if l["phone"] in (MY_PHONE, FROM, backup_phone()) or one("select 1 from numbers where phone=?", l["phone"]):
             skip(l, "your own number"); continue
         if capped(l):
@@ -448,7 +449,9 @@ def next_lead(list_id, campaign=0, session=0, max_lookups=4):
                 skip(l, {"mobile": "cell phone, no consent", "invalid": "invalid number"}.get(kind, f"line type: {kind}"))
                 continue
         return l, None
-    why = "No more leads to call."
+    why = "Everyone here has been called before." if fresh else "No more leads to call."
+    if fresh and (later or over):
+        why = "No new people can be called right now."
     if later:
         why += f" {later} are outside calling hours right now."
     if over:
@@ -562,7 +565,7 @@ def next_call():
             end_session(s["id"], "done", why)
             return bye(why)
         try:
-            lead, why = next_lead(s["list_id"], s["campaign_id"], s["id"])
+            lead, why = next_lead(s["list_id"], s["campaign_id"], s["id"], s["fresh"])
         except Exception as e:
             log.exception("lookup failed")
             end_session(s["id"], "cancelled", f"Could not check line types: {getattr(e, 'msg', e)}", alert=True)
@@ -859,8 +862,9 @@ def home():
         out = []
         for c in q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id order by s.id desc"):
             where, arg = who_sql(c["list_id"], c["id"])
-            n = one(f"select count(*) total, sum({CALLABLE}) todo from leads where {where}", arg)
-            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "title": c["name"] or c["list_name"],
+            n = one(f"""select count(*) total, sum({CALLABLE}) todo,
+                        sum({CALLABLE} and {NEVER_CALLED} and phone not in (select phone from dnc)) new from leads where {where}""", arg)
+            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "new": n["new"] or 0, "title": c["name"] or c["list_name"],
                                   "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
         return out
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
@@ -1749,6 +1753,7 @@ def save_campaign(i=0):
         list_id = int(f["list_id"])
     else:
         return back("Not saved. Pick a lead list.")
+    fresh = int(f.get("who") == "new")
     pool = int(f["pool_id"]) if re.fullmatch(r"-1|\d+", f.get("pool_id", "")) else 0
     if pool > 0 and not one("select 1 from pools where id=?", pool):
         pool = 0
@@ -1769,11 +1774,11 @@ def save_campaign(i=0):
         name = old["name"] if old and old["name"] else one("select name from lists where id=?", list_id)["name"] if list_id else "Picked contacts"
     with lock:
         if old:
-            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, i)
+            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=?, fresh=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, i)
             if (old["days"], old["at"], old["tz"], old["date"]) != (days, at, tz, date):      # new time: let it run again, even today
                 q("update schedules set last_run='', enabled=1 where id=?", i)
         else:
-            q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id) values(?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool)
+            q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh) values(?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh)
     return back(f"{name} saved.")
 
 

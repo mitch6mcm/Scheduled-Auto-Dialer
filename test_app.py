@@ -601,3 +601,20 @@ def test_notes(fresh, computer):
     note("contact", lead, "  "); assert not a.q("select * from contact_notes") and note("contact", lead, "z" * 9000) == 204 and len(a.contact_note("+12125550111")) == 5000
     a.q("insert into callbacks(phone,to_phone,at) values('+12125550111','+12125550100',?)", time.time()); b = a.one("select max(id) i from callbacks")["i"]; note("callback", b, "Rang me"); assert "Rang me" in get(); a.q("delete from callbacks"); a.q("delete from contact_notes")
     assert web.post(f"/notes/call/{c}", data={"note": "x"}).status_code == 401
+
+def test_only_people_not_called_before():
+    lid = upload(FIVE); now = time.time()
+    a.q("insert into calls(phone,outcome,at) values('+12125550130','interested',?)", now - 9e6); a.q("insert into calls(phone,outcome,at) values('+12125550131','failed',?)", now - 9e6)
+    cid = new_camp(list_id=lid, who="new", max_leads="2"); before = len(dialed()); assert "Only people not called before: 4 left" in web.get("/", **AUTH).text
+    def run():
+        s = go(cid)
+        while "Dial" in (x := nxt(s)): after(s, DialCallStatus="no-answer")
+        return x
+    run(); run(); assert dialed()[before:] == ["2", "3", "4", "1"]                         # not 0: called long ago. 1 only failed, so it counts as new
+    assert "Everyone here has been called before" in run() and len(dialed()) == before + 4
+    camp(f"/{cid}", name="C", list_id=lid, when="hand", at="09:00", tz="America/New_York", who="all"); run(); assert len(dialed()) == before + 9     # switched back: everyone
+
+def test_only_new_people_stops_mobile_calls_when_done(fresh, computer):
+    turn_on(); s = go(new_camp(list_id=upload(), who="new"))
+    for _ in range(2): nxt(s); after(s, DialCallStatus="busy")
+    hang_up(s); a.tick(time.time() + 1); assert not a.live_session()
