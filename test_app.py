@@ -571,7 +571,7 @@ def test_other_registrations_still_report_a_refusal(tel):
 def test_list_csv_file():
     raw = "Phone,Name,Notes\n2125550111,Ann <b>,=1+1\n2125550111,Ann again,dup\nbad,Nobody,x\n"
     lid = upload(raw); x = web.get(f"/lists/{lid}/file", **AUTH).text; assert "3 rows" in x and "Ann &lt;b&gt;" in x and "Nobody" in x and "Notes" in x and "exactly as you uploaded" in x
-    r = web.get(f"/lists/{lid}/file.csv", **AUTH); assert r.data.decode() == raw and "attachment" in r.headers["Content-Disposition"] and "l.csv" in r.headers["Content-Disposition"]
+    r = web.get(f"/lists/{lid}/file.csv", **AUTH); assert r.data.decode() == raw and "inline" in r.headers["Content-Disposition"] and r.headers["Content-Type"] == "text/plain; charset=utf-8" and r.headers["X-Content-Type-Options"] == "nosniff" and "l.csv" in r.headers["Content-Disposition"]
     assert ">l.csv</button>" in web.get("/", **AUTH).text and web.get(f"/lists/{lid}/file").status_code == 401 and web.get("/lists/9999/file", **AUTH).status_code == 404
     a.q("delete from list_files"); a.q("update lists set name='Old & list.csv' where id=?", lid); x = web.get(f"/lists/{lid}/file", **AUTH).text; assert "1 row." in x and "rebuilt" in x and "Old  list.csv" in x
     assert web.get(f"/lists/{lid}/file.csv", **AUTH).data.decode().splitlines()[1].startswith("2125550111,Ann")

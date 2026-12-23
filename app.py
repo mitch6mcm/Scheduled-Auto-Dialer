@@ -1607,9 +1607,15 @@ def view_file(i):
 
 
 @app.get("/lists/<int:i>/file.csv")
-def download_file(i):
+def open_file(i):
+    """The file itself, shown in its own browser tab. As plain text, because browsers download anything marked as CSV."""
     name, raw, _ = list_file(i)
-    return Response(raw, mimetype="text/csv", headers={"X-Content-Type-Options": "nosniff"} | dict([("Content-Disposition", dump_options_header("attachment", {"filename": name}))]))
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return Response(text, content_type="text/plain; charset=utf-8", headers={
+        "X-Content-Type-Options": "nosniff", "Content-Disposition": dump_options_header("inline", {"filename": name})})
 
 
 @app.post("/lists/<int:i>/delete")
