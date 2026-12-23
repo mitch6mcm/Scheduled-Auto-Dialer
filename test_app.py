@@ -368,3 +368,59 @@ def test_old_long_answers_become_conversations():
     a.q("insert into calls(phone,outcome,duration,at) values('+12125550111','answered',90,?)", time.time())
     a.q("insert into calls(phone,outcome,duration,at) values('+12125550111','answered',20,?)", time.time())
     a.init_db(); assert [r["outcome"] for r in a.q("select outcome from calls order by id")] == ["conversation", "answered"]
+
+FIVE = "phone,name,state\n" + "".join(f"212555013{i},P{i},NY\n" for i in range(5))
+def camp(path="", **k): return web.post("/campaigns" + path, data=k, follow_redirects=True, **AUTH).text
+def new_camp(**k): camp(**({"name": "C", "when": "hand", "at": "09:00", "tz": "America/New_York"} | k)); return a.one("select max(id) i from schedules")["i"]
+def go(cid):
+    camp(f"/{cid}/start"); s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); return s
+def dialed(): return [r["phone"][-1] for r in a.q("select phone from calls order by id")]
+
+def test_number_of_leads_per_session(monkeypatch):
+    cid = new_camp(list_id=upload(FIVE), max_leads="2"); s = go(cid)
+    nxt(s); after(s, DialCallStatus="failed")                                   # did not go through: not counted
+    for _ in range(2): assert "Dial" in nxt(s); after(s, DialCallStatus="no-answer")
+    assert "All 2 leads" in nxt(s) and not a.live_session() and dialed() == ["0", "1", "2"]
+    s = go(cid); nxt(s); assert dialed()[-1] == "3"                              # next session carries on
+
+def test_limit_from_list_and_when_phone_drops(fresh, computer):
+    turn_on(); lid = upload(FIVE); assert "Enter how many" in web.post(f"/lists/{lid}/start", data={"max_leads": "0"}, follow_redirects=True, **AUTH).text
+    web.post(f"/lists/{lid}/start", data={"max_leads": "1"}, **AUTH); s = a.live_session()
+    tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); after(s, DialCallStatus="busy"); hang_up(s); a.tick(time.time() + 1)
+    assert not a.live_session() and len(dialed()) == 1                          # done: does not ring the mobile again
+
+def test_manual_marks_last_lead_before_limit_ends(fresh, computer):
+    a.set_kv("mode", "manual"); s = go(new_camp(list_id=upload(FIVE), max_leads="1")); nxt(s); after(s, DialCallStatus="completed", DialCallDuration="30")
+    assert "Dial" not in nxt(s) and a.live_session(); web.post(f"/calls/{last()['id']}/result", data={"result": "interested"}, **AUTH); assert "is done" in nxt(s)
+
+def test_picked_contacts():
+    upload(FIVE); upload("phone,name\n2125550141,Other\n"); ids = {r["name"]: r["id"] for r in a.q("select id,name from leads")}
+    a.q("update leads set status='done', attempts=3 where name='P3'"); a.block("+12125550134")
+    x = camp("/pick", campaign="new", name="Hot", do="add", ids=f"{ids['P1']},{ids['P3']},{ids['P4']},{ids['Other']},999"); assert "Added 4 contacts to Hot" in x and "1 of them will not" in x
+    c = a.one("select * from schedules"); assert c["picked"] and a.due(c, time.time()) is None
+    assert "Picked" not in camp("/pick", campaign=str(c["id"]), do="add", ids=str(ids["P1"])) and a.one("select count(*) n from campaign_leads")["n"] == 4
+    f = lambda: web.get(f"/contacts?list=c{c['id']}", **AUTH).text; assert "Other" in f() and "P0" not in f()
+    assert set(web.get(f"/contacts/ids?list=c{c['id']}", **AUTH).json) == {ids[k] for k in ("P1", "P3", "P4", "Other")}
+    camp("/pick", campaign=str(c["id"]), do="remove", ids=str(ids["Other"])); assert "Other" not in f()
+    camp(f"/{c['id']}", name="Hot 2", when="repeat", days="0", at="10:30", tz="America/Chicago", max_leads="9"); n = a.one("select * from schedules"); assert (n["name"], n["days"], n["picked"], n["max_leads"]) == ("Hot 2", "0", 1, 9)
+    s = go(c["id"]); nxt(s); after(s, DialCallStatus="busy"); nxt(s); after(s, DialCallStatus="busy"); assert "No more leads" in nxt(s) and dialed() == ["1", "3"]
+    assert "Hot 2" in web.get("/live", **AUTH).json["live"]
+    assert "Tick at least" in camp("/pick", campaign="new", name="x", do="add", ids="") and "Give the new" in camp("/pick", campaign="new", do="add", ids=str(ids["P1"]))
+
+def test_campaign_rules_and_schedule():
+    lid = upload(FIVE); bad = lambda **k: camp(**({"list_id": lid, "when": "repeat", "days": "0", "at": "09:00", "tz": "America/New_York"} | k))
+    for k in (dict(max_leads="-1"), dict(max_leads="x"), dict(list_id="99"), dict(when="once"), dict(when="once", date="2020-01-01"), dict(tz="Mars"), dict(days="")): assert "Not saved" in bad(**k), k
+    assert not a.q("select 1 from schedules")
+    cid = new_camp(name="", list_id=lid, when="repeat", days=["0", "1", "2", "3", "4"], max_leads="3"); c = a.one("select * from schedules"); assert c["name"] == "L"
+    t = datetime(2026, 12, 21, 9, 0, 5, tzinfo=ZoneInfo("America/New_York")).timestamp(); a.tick(t); s = a.live_session(); assert s["campaign_id"] == cid and s["max_leads"] == 3
+    assert "Stop the running" in camp(f"/{cid}/delete"); assert a.one("select last_run r from schedules")["r"]
+    camp(f"/{cid}", name="N", list_id=lid, when="repeat", days="0", at="15:00", tz="America/New_York"); assert a.one("select last_run r from schedules")["r"] == ""
+
+def test_campaigns_upgrade_old_database():
+    import sqlite3, os
+    lid = upload(); con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db"))
+    for t_, cols in (("schedules", ("name", "max_leads", "picked")), ("sessions", ("campaign_id", "max_leads", "title"))):
+        for col in cols: con.execute(f"alter table {t_} drop column {col}")
+    con.execute("insert into schedules(list_id,days,at,tz) values(?,'01234','09:00','America/New_York')", (lid,)); con.commit(); con.close()
+    a.init_db(); a.init_db(); x = web.get("/", **AUTH).text; assert "<h3>L</h3>" in x and "Calls all of them" in x
+    s = go(a.one("select id from schedules")["id"]); assert "+12125550111" in nxt(s)

@@ -4,13 +4,13 @@ let device, ready = false, wanted = false, connecting = false, call = null, lock
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls', accountability: 'mobile', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
-  const tab = views.some(v => v.dataset.view === want) ? want : 'calls';
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'campaigns', calls: 'campaigns', accountability: 'mobile', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
+  const tab = views.some(v => v.dataset.view === want) ? want : 'campaigns';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else if (tab === 'calls') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -164,7 +164,7 @@ async function connect() {
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
         call = c;
-        c.on('accept', () => { show(true, 'On a session'); location.hash = 'calls'; });
+        c.on('accept', () => { show(true, 'On a session'); location.hash = 'campaigns'; });
         for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { call = null; idle(); } });
         c.accept();
       });
@@ -195,7 +195,7 @@ if (hasHeadset) {
   setInterval(async () => {
     if (wanted && !ready && device.state === 'unregistered') try { device.updateToken(await token()); await device.register(); } catch (e) {}
   }, 10000);
-  setInterval(() => { if (ready || !document.querySelector('[data-view=calls]').hidden) refreshState(); }, 1000);
+  setInterval(() => { if (ready || !document.querySelector('[data-view=campaigns]').hidden) refreshState(); }, 1000);
   $('state').addEventListener('click', async e => {
     const b = e.target.closest('[data-post]'); if (!b) return;
     b.disabled = true;
@@ -205,6 +205,19 @@ if (hasHeadset) {
 }
 
 // ----- contacts -----
+const picks = new Set();        // ticked contacts, kept while you search and change pages
+function showPicks() {
+  document.querySelectorAll('[data-pick]').forEach(x => x.checked = picks.has(x.dataset.pick));
+  $('pickform').hidden = !picks.size; $('pids').value = [...picks].join(',');
+  $('pcount').textContent = picks.size + ' selected';
+  const inside = find.list.startsWith('c'); $('premove').hidden = !inside;
+  $('pnew').hidden = $('pc').value !== 'new'; $('pn').required = $('pc').value === 'new';
+}
+$('dash').addEventListener('change', e => {
+  const id = e.target.dataset.pick;
+  if (id) picks[e.target.checked ? 'add' : 'delete'](id);
+  if (id || e.target.id === 'pc') showPicks();
+});
 const find = { list: '', q: '', sort: 'added', page: 1 };
 let asked = 0, typing;
 async function loadContacts() {
@@ -213,7 +226,7 @@ async function loadContacts() {
   const mine = ++asked;
   try {
     const r = await fetch('/contacts?' + new URLSearchParams(find)); if (!r.ok) throw Error();
-    const h = await r.text(); if (mine === asked) $('contacts').innerHTML = h;   // ignore answers to older searches
+    const h = await r.text(); if (mine === asked) { $('contacts').innerHTML = h; showPicks(); }   // ignore answers to older searches
   } catch (e) { if (mine === asked) $('contacts').textContent = 'Could not load contacts. Check your connection and try again.'; }
 }
 $('dash').addEventListener('input', e => {
@@ -223,13 +236,19 @@ $('dash').addEventListener('input', e => {
 });
 $('dash').addEventListener('click', async e => {
   const link = e.target.closest('[data-list]'), pg = e.target.closest('[data-page]'), b = e.target.closest('[data-history]');
-  if (link) { e.preventDefault(); Object.assign(find, { list: link.dataset.list, q: '', page: 1 }); await loadContacts(); $('people').scrollIntoView({ behavior: 'smooth' }); }
+  const all = e.target.closest('[data-all]')?.dataset.all;
+  if (e.target.id === 'pclear') { picks.clear(); showPicks(); }
+  if (e.target.id === 'premove') { $('pc').value = find.list.slice(1); $('pn').required = false; }
+  if (all === 'page') document.querySelectorAll('[data-pick]').forEach(x => picks.add(x.dataset.pick));
+  if (all === 'all') try { (await (await fetch('/contacts/ids?' + new URLSearchParams(find))).json()).forEach(i => picks.add(String(i))); } catch (x) {}
+  if (all) showPicks();
+  if (link) { e.preventDefault(); if (location.hash !== '#leads') { location.hash = 'leads'; await new Promise(r => setTimeout(r, 50)); } Object.assign(find, { list: link.dataset.list, q: '', page: 1 }); await loadContacts(); $('people').scrollIntoView({ behavior: 'smooth' }); }
   if (pg) { find.page = pg.dataset.page; await loadContacts(); $('people').scrollIntoView(); }
   if (!b) return;
   const row = b.closest('tr'), open = b.getAttribute('aria-expanded') === 'true';
   b.setAttribute('aria-expanded', !open); b.textContent = open ? 'History' : 'Hide';
   if (open) return row.nextElementSibling.remove();
-  const h = document.createElement('tr'), td = h.insertCell(); h.className = 'hist'; td.colSpan = 6; td.textContent = 'Loading'; row.after(h);
+  const h = document.createElement('tr'), td = h.insertCell(); h.className = 'hist'; td.colSpan = 7; td.textContent = 'Loading'; row.after(h);
   try { const r = await fetch(`/contacts/${b.dataset.history}/history`); if (!r.ok) throw Error(); td.innerHTML = await r.text(); }
   catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
 });
@@ -256,7 +275,7 @@ setInterval(() => { if (!document.hidden && location.hash === '#reports') loadRe
 
 // ----- dialer -----
 async function refreshLive() {
-  if (document.hidden || document.querySelector('[data-view=calls]').hidden) return;
+  if (document.hidden || document.querySelector('[data-view=campaigns]').hidden) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
@@ -268,12 +287,13 @@ setInterval(refreshLive, 3000);
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings]'), y = scrollY; b.disabled = true;
+  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings]'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
-    const r = await fetch(f.action, { method: 'POST', body: new FormData(f) });
+    const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
     const keep = ['audio', 'state'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }

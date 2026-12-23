@@ -1,6 +1,6 @@
 <section class="status {{ 'on' if live }}">
   <div><h2>{% if live %}{{ {'calling_you':'Connecting to you','active':'Paused' if s.paused else 'Dialing','retrying':'Reconnecting'}[s.status] }}{% elif s %}Last session: {{ s.status }}{% else %}Nothing has run yet{% endif %}</h2>
-  {% if s %}<p>{{ s.list_name or 'Deleted list' }}, {{ s.created|when }}, {{ modes[s.mode] }}{% if s.message %}. {{ s.message }}{% endif %}</p>{% endif %}
+  {% if s %}<p>{{ s.title or s.list_name or 'Deleted list' }}{% if s.max_leads %} (up to {{ s.max_leads }}){% endif %}, {{ s.created|when }}, {{ modes[s.mode] }}{% if s.message %}. {{ s.message }}{% endif %}</p>{% endif %}
   {% if tally %}<p>{% for t in tally %}<b>{{ t.n }}</b> {{ t.outcome|label }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
   {% if not live %}<p>Next session: {{ modes[mode] }}. <a href="#settings">Change mode</a></p>{% endif %}</div>
   {% if live and not computer %}<div class="row">

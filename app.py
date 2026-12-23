@@ -96,6 +96,7 @@ create table if not exists sessions(id integer primary key, list_id int, status 
 create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
   answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
 create table if not exists kv(k text primary key, v text);
+create table if not exists campaign_leads(campaign_id int, lead_id int, primary key(campaign_id, lead_id));
 create index if not exists calls_at on calls(at);
 create index if not exists calls_phone on calls(phone, at);
 """
@@ -126,7 +127,9 @@ def init_db():
         con.execute("alter table sessions add column via text default ''")
         con.execute("alter table sessions add column force_phone int default 0")
         con.commit()
-    for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0")):
+    for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0"),
+                             ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
+                             ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -189,10 +192,24 @@ def phone_hours(now=None):
     return 470 <= t.hour * 60 + t.minute < 1260
 
 
-def leads_left(list_id):
-    return any(hours_ok(l["state"]) for l in q("""select state from leads l where list_id=? and status in ('new','retry')
+def who_sql(list_id, campaign=0):
+    """Which leads a campaign covers: the contacts picked for it, or everyone on its list."""
+    c = one("select picked from schedules where id=?", campaign) if campaign else None
+    if c and c["picked"]:
+        return "id in (select lead_id from campaign_leads where campaign_id=?)", campaign
+    return "list_id=?", list_id
+
+
+def leads_left(list_id, campaign=0):
+    where, arg = who_sql(list_id, campaign)
+    return any(hours_ok(l["state"]) for l in q(f"""select state from leads l where {where} and status in ('new','retry')
         and phone not in (select phone from dnc) and phone not in (select phone from calls where at>? and outcome!='failed')""",
-        list_id, time.time() - REDIAL_GAP))
+        arg, time.time() - REDIAL_GAP))
+
+
+def reached_limit(s):
+    """A session with a set number of leads stops after dialing that many. Calls that never went through do not count."""
+    return bool(s["max_leads"]) and one("select count(distinct lead_id) n from calls where session_id=? and outcome!='failed'", s["id"])["n"] >= s["max_leads"]
 
 
 # ---------- sessions ----------
@@ -261,23 +278,28 @@ def unmarked(s, c):
     return bool(s and c and s["mode"] == "manual" and c["ended"] and not c["marked"] and c["outcome"] != "failed")
 
 
-def start_session(list_id, start_at=None):
+def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
     with lock:
         if problems():
             return "Setup is not finished: " + ", ".join(problems())
         if live_session():
             return "A session is already running."
-        if not one("select 1 from lists where id=?", list_id):
+        c = one("select * from schedules where id=?", campaign) if campaign else None
+        if campaign and not c:
+            return "That campaign no longer exists."
+        if c:
+            list_id, max_leads = c["list_id"], c["max_leads"]
+        if not (c and c["picked"]) and not one("select 1 from lists where id=?", list_id):
             return "That list no longer exists."
-        sid = q("insert into sessions(list_id,status,start_at,created,mode) values(?,?,?,?,?)",
-                list_id, "calling_you", start_at or time.time(), time.time(), dial_mode())
+        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title) values(?,?,?,?,?,?,?,?)",
+                list_id, "calling_you", start_at or time.time(), time.time(), dial_mode(), campaign, max_leads, c["name"] if c else "")
         ring_me(sid)
         return ""
 
 
 def ring_me(sid):
     s, phone = one("select * from sessions where id=?", sid), backup_phone()
-    if phone and s["tries"] and time.time() > s["start_at"] and not leads_left(s["list_id"]):
+    if phone and s["tries"] and time.time() > s["start_at"] and (reached_limit(s) or not leads_left(s["list_id"], s["campaign_id"])):
         return end_session(sid, "done", "No leads left that can be called right now.")
     via = "computer" if ON_COMPUTER else "phone"
     if phone and (s["force_phone"] or time.time() - headset_seen > 90):
@@ -337,11 +359,12 @@ def line_type(lead):
     return kind
 
 
-def next_lead(list_id, max_lookups=4):
+def next_lead(list_id, campaign=0, max_lookups=4):
     """Returns (lead, None), or (None, reason). Reason 'more' means ask again."""
     lookups = later = recent = 0
     skip = lambda l, why: q("update leads set status='skipped', reason=? where id=?", why, l["id"])
-    for l in q("select * from leads where list_id=? and status in ('new','retry') order by status='retry', id", list_id):
+    where, arg = who_sql(list_id, campaign)
+    for l in q(f"select * from leads where {where} and status in ('new','retry') order by status='retry', id", arg):
         if one("select 1 from dnc where phone=?", l["phone"]):
             skip(l, "do not call"); continue
         if l["phone"] in (MY_PHONE, FROM, backup_phone()):
@@ -469,8 +492,12 @@ def next_call():
                 q("update leads set status='retry', reason='', attempts=attempts-1 where id=? and status='skipped'", c["lead_id"])
             end_session(s["id"], "cancelled", "Five calls in a row failed. Check your Twilio balance, account limits and error log.", alert=True)
             return bye("Several calls in a row failed, so dialing has stopped. Check your Twilio account.")
+        if reached_limit(s):
+            why = f"All {s['max_leads']} leads for this session are done." if s["max_leads"] > 1 else "The lead for this session is done."
+            end_session(s["id"], "done", why)
+            return bye(why)
         try:
-            lead, why = next_lead(s["list_id"])
+            lead, why = next_lead(s["list_id"], s["campaign_id"])
         except Exception as e:
             log.exception("lookup failed")
             end_session(s["id"], "cancelled", f"Could not check line types: {getattr(e, 'msg', e)}", alert=True)
@@ -650,7 +677,7 @@ def tick(now=None):
                 continue
             day = datetime.fromtimestamp(now, ZoneInfo(sch["tz"])).date().isoformat()
             q("update schedules set last_run=?, enabled=? where id=?", day, 0 if sch["date"] else 1, sch["id"])
-            err = start_session(sch["list_id"], start)
+            err = start_session(start_at=start, campaign=sch["id"])
             if err:
                 log.error("schedule %s did not start: %s", sch["id"], err)
                 send_email("RingAt: scheduled session did not start", err)
@@ -734,10 +761,18 @@ def health():
 
 @app.get("/")
 def home():
+    def campaigns():
+        out = []
+        for c in q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id order by s.id desc"):
+            where, arg = who_sql(c["list_id"], c["id"])
+            n = one(f"select count(*) total, sum(status in ('new','retry')) todo from leads where {where}", arg)
+            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "title": c["name"] or c["list_name"],
+                                  "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
+        return out
     lists = q("""select l.*, count(d.id) total, sum(d.status in ('new','retry')) todo, sum(d.status='skipped') skipped,
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
-        schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
+        campaigns=campaigns(),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), then=THEN, set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
@@ -807,12 +842,12 @@ PER_PAGE = 50
 SORTS = {"added": "l.id", "recent": "last_at is null, last_at desc, l.id", "most": "times desc, l.id", "least": "times, l.id"}
 
 
-@app.get("/contacts")
-def contacts():
-    """Call counts go by phone number, so history survives deleting a list and uploading it again."""
-    a, where, args = request.args, "1=1", []
+def contact_filter(a):
+    where, args = "1=1", []
     if a.get("list", "").isdigit():
         where += " and l.list_id=?"; args.append(int(a["list"]))
+    elif re.fullmatch(r"c\d+", a.get("list", "")):       # a campaign with picked contacts
+        where += " and l.id in (select lead_id from campaign_leads where campaign_id=?)"; args.append(int(a["list"][1:]))
     text = a.get("q", "").strip()
     if text:
         like = "%" + re.sub(r"([%_\\])", r"\\\1", text) + "%"
@@ -821,6 +856,20 @@ def contacts():
         if len(digits) >= 3:
             where += " or l.phone like ?"; args.append(f"%{digits}%")
         where += ")"
+    return where, args
+
+
+@app.get("/contacts/ids")
+def contact_ids():
+    where, args = contact_filter(request.args)
+    return [r["id"] for r in q(f"select l.id from leads l where {where}", *args)]
+
+
+@app.get("/contacts")
+def contacts():
+    """Call counts go by phone number, so history survives deleting a list and uploading it again."""
+    a = request.args
+    where, args = contact_filter(a)
     page = max(1, int(a["page"])) if a.get("page", "").isdigit() else 1
     total = one(f"select count(*) n from leads l where {where}", *args)["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
@@ -1121,7 +1170,8 @@ def del_list(i):
     s = live_session()
     if s and s["list_id"] == i:
         return back("Stop the running session first.")
-    q("delete from schedules where list_id=?", i)
+    q("delete from schedules where list_id=? and picked=0", i)
+    q("delete from campaign_leads where lead_id in (select id from leads where list_id=?)", i)
     q("delete from leads where list_id=?", i)
     q("delete from lists where id=?", i)
     return back("List deleted. The call log and do-not-call list are kept.")
@@ -1129,7 +1179,10 @@ def del_list(i):
 
 @app.post("/lists/<int:i>/start")
 def start_now(i):
-    return back(start_session(i) or ("Connecting your audio now." if ON_COMPUTER else "Ringing your phone now."))
+    n = request.form.get("max_leads", "").strip()
+    if n and not (re.fullmatch(r"\d{1,5}", n) and int(n)):
+        return back("Enter how many leads to call, or leave it empty for all of them.")
+    return back(start_session(i, max_leads=int(n or 0)) or ("Connecting your audio now." if ON_COMPUTER else "Ringing your phone now."))
 
 
 @app.post("/session/<action>")
@@ -1152,30 +1205,97 @@ def control(action):
     return back()
 
 
-@app.post("/schedules")
-def add_schedule():
-    f = request.form
-    days = "".join(d for d in f.getlist("days") if d in list("0123456"))
+@app.post("/campaigns")
+@app.post("/campaigns/<int:i>")
+def save_campaign(i=0):
+    f, old = request.form, one("select * from schedules where id=?", i) if i else None
+    if i and not old:
+        return back("That campaign no longer exists.")
+    name, n = " ".join(f.get("name", "").split())[:60], f.get("max_leads", "").strip()
+    if n and not (re.fullmatch(r"\d{1,5}", n) and int(n)):
+        return back("Not saved. Enter how many leads to call, or leave it empty for all of them.")
+    picked = bool(old and old["picked"])
+    if picked:
+        list_id = 0
+    elif one("select 1 from lists where id=?", f.get("list_id")):
+        list_id = int(f["list_id"])
+    else:
+        return back("Not saved. Pick a lead list.")
+    when = f.get("when") if f.get("when") in ("repeat", "once", "hand") else "once" if f.get("date") else "repeat"
+    days = "".join(d for d in f.getlist("days") if d in list("0123456")) if when == "repeat" else ""
     try:
-        ZoneInfo(f["tz"]); datetime.strptime(f["at"], "%H:%M")
-        date = datetime.strptime(f["date"], "%Y-%m-%d").date().isoformat() if f.get("date") else ""
+        tz, at = f["tz"], datetime.strptime(f["at"], "%H:%M").strftime("%H:%M")
+        ZoneInfo(tz)
+        date = datetime.strptime(f["date"], "%Y-%m-%d").date().isoformat() if when == "once" else ""
     except Exception:
-        return back("Check the time and time zone.")
-    if not days and not date:
-        return back("Pick at least one day, or a single date.")
-    if not one("select 1 from lists where id=?", f.get("list_id")):
-        return back("Pick a list.")
-    if date:
-        if datetime.fromisoformat(f"{date}T{f['at']}").replace(tzinfo=ZoneInfo(f["tz"])).timestamp() < time.time():
-            return back("That date and time has already passed.")
-    q("insert into schedules(list_id,days,at,tz,date) values(?,?,?,?,?)", f["list_id"], "" if date else days, f["at"], f["tz"], date)
-    return back("Schedule saved.")
+        return back("Not saved. Pick a date." if when == "once" and not f.get("date") else "Not saved. Check the date, time and time zone.")
+    if when == "repeat" and not days:
+        return back("Not saved. Pick at least one day.")
+    if date and datetime.fromisoformat(f"{date}T{at}").replace(tzinfo=ZoneInfo(tz)).timestamp() < time.time():
+        if not old or (old["date"], old["at"], old["tz"]) != (date, at, tz):
+            return back("Not saved. That date and time has already passed.")
+    if not name:
+        name = old["name"] if old and old["name"] else one("select name from lists where id=?", list_id)["name"] if list_id else "Picked contacts"
+    with lock:
+        if old:
+            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=? where id=?", name, list_id, int(n or 0), days, at, tz, date, i)
+            if (old["days"], old["at"], old["tz"], old["date"]) != (days, at, tz, date):      # new time: let it run again, even today
+                q("update schedules set last_run='', enabled=1 where id=?", i)
+        else:
+            q("insert into schedules(name,list_id,max_leads,days,at,tz,date) values(?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date)
+    return back(f"{name} saved.")
 
 
-@app.post("/schedules/<int:i>/<action>")
-def change_schedule(i, action):
+@app.post("/campaigns/pick")
+def pick_contacts():
+    """Add contacts to a campaign of picked people (or start one), or take them out."""
+    f = request.form
+    ids = {int(x) for x in f.get("ids", "").split(",") if x.isdigit()}
+    rows = [r for r in q("select id, status from leads") if r["id"] in ids]
+    if not rows:
+        return back("Tick at least one contact first.")
+    with lock:
+        c = one("select * from schedules where id=? and picked=1", f.get("campaign")) if f.get("campaign", "").isdigit() else None
+        if f.get("campaign") != "new" and not c:
+            return back("That campaign no longer exists.")
+        if f.get("do") == "remove":
+            if c:
+                many("delete from campaign_leads where campaign_id=? and lead_id=?", [(c["id"], r["id"]) for r in rows])
+                return back(f"Removed {plural(len(rows))} from {c['name']}.")
+            return back("Pick the campaign to remove them from.")
+        name = c["name"] if c else " ".join(f.get("name", "").split())[:60]
+        if not name:
+            return back("Give the new campaign a name.")
+        cid = c["id"] if c else q("insert into schedules(name,list_id,days,at,tz,picked) values(?,0,'','09:00',?,1)", name, DEFAULT_TZ)
+        many("insert or ignore into campaign_leads values(?,?)", [(cid, r["id"]) for r in rows])
+        # picking someone means you want to call them, even if they were finished before
+        many("update leads set status='new', reason='', attempts=0 where id=?", [(r["id"],) for r in rows if r["status"] in ("done", "callback")])
+    blocked = sum(r["status"] in ("dnc", "skipped") for r in rows)
+    return back(f"Added {plural(len(rows))} to {name}." + ("" if c else " Open Campaigns to start it or give it a time.")
+                + (f" {blocked} of them will not be called, because they are blocked or were skipped." if blocked else ""))
+
+
+def plural(n):
+    return f"{n} contact{'' if n == 1 else 's'}"
+
+
+def many(sql, rows):
+    con = sqlite3.connect(os.path.join(DATA_DIR, "dialer.db"), timeout=20)
+    with con:
+        con.executemany(sql, rows)
+    con.close()
+
+
+@app.post("/campaigns/<int:i>/<action>")
+def change_campaign(i, action):
+    s = live_session()
+    if action == "start":
+        return back(start_session(campaign=i) or ("Connecting your audio now." if ON_COMPUTER else "Ringing your phone now."))
     if action == "delete":
+        if s and s["campaign_id"] == i:
+            return back("Stop the running session first.")
         q("delete from schedules where id=?", i)
+        q("delete from campaign_leads where campaign_id=?", i)
     elif action == "toggle":
         q("update schedules set enabled=1-enabled where id=?", i)
     return back()

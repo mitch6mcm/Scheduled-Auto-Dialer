@@ -32,6 +32,9 @@ If the page is not open and Mobile is off, the server keeps trying for about 5 m
 
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
+## Campaigns
+A campaign says who to call, how many, and when. Make one from a lead list on the **Campaigns** tab, or tick people under **Leads**, Contacts, and add them to one. The number of leads is per session: a daily campaign set to 50 calls up to 50 each day and carries on where it stopped. A campaign with no set time is started with **Start now**. Adding someone who was already finished makes them ready to call again. Blocked and skipped people are still not called.
+
 ## Dialing modes
 Choose one on the **Settings** tab, under Dispositions, before a session starts. Turning one on turns the other off.
 
