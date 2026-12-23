@@ -942,7 +942,7 @@ def report():
 
 # ---------- daily numbers in a Google Sheet ----------
 GOOGLE_ID, GOOGLE_SECRET = E("GOOGLE_CLIENT_ID", "").strip(), E("GOOGLE_CLIENT_SECRET", "").strip()
-GOOGLE_SCOPE = "https://www.googleapis.com/auth/drive.file"      # only files RingAt makes, nothing else in the Drive
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/drive.file"      # only the sheet RingAt makes or the one you pick
 SHEETS = "https://sheets.googleapis.com/v4/spreadsheets"
 sheet_lock = threading.Lock()
 
@@ -1000,71 +1000,212 @@ def letters(n):
     return s
 
 
+ALIASES = {"date": ["date", "day"],
+           "dials": ["dials", "calls", "dials made", "calls made", "calls dialed", "dialed", "outbound calls", "attempts", "call attempts", "dial attempts"],
+           "first": ["first dial", "first call", "first dial time", "first call time", "time of first dial", "time of first call", "start time"],
+           "last": ["last dial", "last call", "last dial time", "last call time", "time of last dial", "time of last call", "end time"],
+           "talks": ["talked 1+ minutes", "conversations", "talks", "1+ minute calls", "1 minute conversations"],
+           "o:voicemail": ["voicemail", "vm", "vms", "left voicemail", "voicemails left"], "o:no answer": ["no answer", "not answered", "na", "didn't answer"],
+           "o:do not call": ["do not call", "dnc"], "o:call back": ["call back"]}
+
+
+def plain(h):
+    """A heading boiled down, so 'Total No-Answers' and 'no answer' are the same."""
+    h = re.sub(r"^(total|daily|number of|# of|no\. of|#)\s+", "", re.sub(r"^(total|daily)\s+", "", str(h).strip().lower()))
+    h = re.sub(r"[^a-z0-9]", "", h)
+    return h[:-1] if len(h) > 3 and h.endswith("s") else h
+
+
+def match_columns(head, fields, picked):
+    """{column number: name of the number}. Your own choices first, then by heading. The first column with a heading wins."""
+    saved, out = json.loads(get_kv("gs_map") or "{}"), {}
+    known = {}
+    for h, key in fields:                       # RingAt's own names; on a sheet you picked, a common heading like Conversations means any 1+ minute talk
+        known.setdefault(plain(h), key)
+    for key, names in ALIASES.items():
+        for n in names:
+            if picked or plain(n) not in known:
+                known[plain(n)] = key
+    has_date = any(plain(h) == "date" for h in head)
+    for i, h in enumerate(head):
+        mine = saved.get(str(h).strip().lower())
+        key = mine if mine is not None else "" if re.search(r"[%/]|rate", str(h).lower()) else known.get(plain(h), "")
+        if mine is None and (key in out.values() or key in saved.values() or key == "date" and has_date and plain(h) != "date"):
+            key = ""
+        if key and str(h).strip():
+            out[i] = key
+    return out
+
+
+def find_heading(rows, fields, picked):
+    """(row number from 0, headings): the row near the top with the most headings RingAt knows."""
+    best, at = 0, next((i for i, r in enumerate(rows) if sum(bool(str(c).strip()) for c in r) > 1), 0)
+    for i, r in enumerate(rows):
+        got = match_columns(r, fields, picked)
+        points = len(got) + ("date" in got.values())
+        if points > best:
+            best, at = points, i
+    return at, [str(c).strip() for c in (rows[at] if rows else [])], best
+
+
+def read_date(v, near):
+    """A date from a cell: a real date, or text such as 12/22, Dec 22 or Tuesday, December 22, 2026."""
+    if isinstance(v, bool) or v in ("", None):
+        return None
+    if isinstance(v, (int, float)):
+        return Date(1899, 12, 30) + timedelta(days=int(v)) if 36526 <= v < 73051 else None      # 2000 to 2099
+    v = re.sub(r"^(mon|tue|wed|thu|fri|sat|sun)[a-z]*[\s,]+", "", str(v).strip().lower())
+    v = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", v).replace(",", " ").replace(".", " ")
+    v = " ".join(v.split())
+    for f in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%m-%d-%y", "%b %d %Y", "%B %d %Y"):
+        try:
+            return datetime.strptime(v, f).date()
+        except ValueError:
+            pass
+    for f in ("%m/%d", "%m-%d", "%b %d", "%B %d"):              # no year: the closest one
+        for y in sorted((near.year - 1, near.year, near.year + 1), key=lambda y: abs(y - near.year)):
+            try:
+                d = datetime.strptime(f"{v} {y}", f + " %Y").date()
+            except ValueError:
+                continue
+            if abs((d - near).days) < 183:
+                return d
+    return None
+
+
+def tab_name(title):
+    return "'" + title.replace("'", "''") + "'!"
+
+
+def read_cells(sid, rng, token, how="UNFORMATTED_VALUE"):
+    return google("GET", f"{SHEETS}/{sid}/values/{quote(rng, safe='')}?valueRenderOption={how}&dateTimeRenderOption=SERIAL_NUMBER", token).get("values", [])
+
+
+def tabs_of(info):
+    return [p for p in (s["properties"] for s in info["sheets"]) if p.get("sheetType", "GRID") == "GRID" and not p.get("hidden")]
+
+
+def remember(info, tab, row, head):
+    """What the Reports page shows, so that it does not have to ask Google every time."""
+    set_kv("gs_url", info["spreadsheetUrl"])
+    set_kv("gs_seen", json.dumps(dict(title=info.get("properties", {}).get("title", ""), tab=str(tab["sheetId"]), row=row + 1, heads=head,
+                                      tabs=[[str(t["sheetId"]), t["title"]] for t in tabs_of(info)])))
+
+
+def sheet_info(sid, token):
+    return google("GET", f"{SHEETS}/{sid}?fields=spreadsheetUrl,properties.title,sheets.properties", token)
+
+
 def write_days(days):
     """One row per day. Finds columns by their heading and rows by their date, so the sheet can be rearranged and added to."""
-    token, sid = google_token(), get_kv("gs_sheet")
+    token, sid, picked = google_token(), get_kv("gs_sheet"), bool(get_kv("gs_picked"))
     info = None
     if sid:
         try:
-            info = google("GET", f"{SHEETS}/{sid}?fields=spreadsheetUrl,sheets.properties", token)
+            info = sheet_info(sid, token)
         except SheetError as e:
             if getattr(e, "status", 0) not in (403, 404):
                 raise
-    if not info:                                # first time, or the sheet was deleted for good
+            if picked:                          # never swap your sheet for a new one behind your back
+                raise SheetError("RingAt can no longer open your sheet. Click Choose a sheet and pick it again.")
+    if not info:                                # first time, or RingAt's own sheet was deleted for good
         info = google("POST", SHEETS, token, json={"properties": {"title": "RingAt daily numbers"},
                       "sheets": [{"properties": {"title": "Daily", "gridProperties": {"frozenRowCount": 1}}}]})
         sid = info["spreadsheetId"]
         set_kv("gs_sheet", sid); set_kv("gs_tab", str(info["sheets"][0]["properties"]["sheetId"]))
         days = sorted(set(days) | {datetime.fromtimestamp(r["at"], ZoneInfo(DEFAULT_TZ)).date() for r in q("select at from calls where outcome!='failed'")})
-    set_kv("gs_url", info["spreadsheetUrl"])
-    tabs = [s["properties"] for s in info["sheets"]]
-    tab = next((t for t in tabs if str(t["sheetId"]) == get_kv("gs_tab")), tabs[0])
-    name = "'" + tab["title"].replace("'", "''") + "'!"
-    read = lambda rng: google("GET", f"{SHEETS}/{sid}/values/{quote(name + rng, safe='')}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER", token).get("values", [])
-    head = [str(h).strip() for h in (read("1:1") or [[]])[0]]
-    wanted, numbers = day_numbers(days)
-    data = []
-    if not any(head):
-        head = ["Date"]
+    tabs = tabs_of(info)
+    tab = next((t for t in tabs if str(t["sheetId"]) == get_kv("gs_tab")), None)
+    if not tab:
+        if picked:
+            raise SheetError("The tab RingAt was filling in is gone. Choose the sheet again.")
+        tab = tabs[0]
+    name, gid = tab_name(tab["title"]), tab["sheetId"]
+    fields, numbers = day_numbers(days)
+    row, head, _ = find_heading(read_cells(sid, name + "1:20", token), fields, picked)
+    data, blank = [], not any(head)
+    if blank:
+        row, head = 0, ["Date"]
         data.append({"range": f"{name}A1", "values": [["Date"]]})
-    where = {h.lower(): i for i, h in reversed(list(enumerate(head))) if h}
-    if "date" not in where:
-        raise SheetError("The Date heading is missing from row 1 of the sheet. Put it back, then click Send now.")
-    for h, _ in wanted:
-        if h.lower() not in where:
-            where[h.lower()] = len(head)
-            data.append({"range": f"{name}{letters(len(head))}1", "values": [[h]]})      # headings already there are left alone
-            head.append(h)
-    dates = read(f"{letters(where['date'])}:{letters(where['date'])}")
-    serial = lambda d: (d - Date(1899, 12, 30)).days
-    rows = {}
-    for i, v in enumerate(dates):
-        if v and v[0] != "":
-            rows.setdefault(int(v[0]) if isinstance(v[0], (int, float)) else str(v[0]).strip(), i + 1)
-    end = max(len(dates), 1)
+    cols = match_columns(head, fields, picked)
+    if blank or not picked:                     # RingAt's own sheet gets every number; a sheet you picked keeps the columns you gave it
+        for h, key in fields:
+            if key not in cols.values() and h.lower() not in [x.lower() for x in head]:
+                cols[len(head)] = key
+                data.append({"range": f"{name}{letters(len(head))}{row + 1}", "values": [[h]]})
+                head.append(h)
+    remember(info, tab, row, head)
+    day_col = next((c for c, k in cols.items() if k == "date"), None)
+    if day_col is None:
+        raise SheetError("RingAt cannot find the date column in your sheet. " + ("Set it under Columns in Reports." if picked else "Name one heading Date, then click Send now."))
+    if len(cols) < 2:
+        raise SheetError("None of the headings in your sheet match a RingAt number yet. Set them under Columns in Reports.")
+    today, rows, filled = max(days), {}, 0
+    for i, v in enumerate(read_cells(sid, f"{name}{letters(day_col)}:{letters(day_col)}", token)):
+        if i > row and v and v[0] != "":
+            d = read_date(v[0], today)
+            filled += 1
+            if d:
+                rows.setdefault(d, i + 1)
+    if filled > 1 and not rows:
+        raise SheetError("RingAt cannot read the dates in your sheet. Write them like 12/22/2026.")
+    grid, before = tab.get("gridProperties", {}), []
+    height, width, end = grid.get("rowCount", 1000), grid.get("columnCount", 26), max(rows.values(), default=row + 1)
+    new = [d for d in days if d not in rows]
+    if new and end < height:
+        under = read_cells(sid, f"{name}{end + 1}:{min(end + len(new), height)}", token, "FORMULA")
+        mark = lambda c, v: v not in ("", None) and (c in cols or not (isinstance(v, bool) or str(v).startswith("=")))
+        if any(mark(c, v) for line in under for c, v in enumerate(line)):      # a totals row, for example: make room above it
+            before.append({"insertDimension": {"range": {"sheetId": gid, "dimension": "ROWS", "startIndex": end, "endIndex": end + len(new)}, "inheritFromBefore": bool(rows)}})
+            height += len(new)
+    if end + len(new) > height:
+        before.append({"appendDimension": {"sheetId": gid, "dimension": "ROWS", "length": end + len(new) - height + 200}})
+    if len(head) > width:
+        before.append({"appendDimension": {"sheetId": gid, "dimension": "COLUMNS", "length": len(head) - width + 5}})
+    if new and rows and picked:                 # look like the row above
+        side = lambda a, b: {"sheetId": gid, "startRowIndex": a, "endRowIndex": b, "startColumnIndex": 0, "endColumnIndex": len(head)}
+        before.append({"copyPaste": {"source": side(end - 1, end), "destination": side(end, end + len(new)), "pasteType": "PASTE_FORMAT"}})
+    old = sorted(rows[d] for d in days if d in rows)
+    keep = {(old[0] + i, c) for i, line in enumerate(read_cells(sid, f"{name}{old[0]}:{old[-1]}", token, "FORMULA")) for c, v in enumerate(line)
+            if str(v).startswith("=")} if old else set()
+    for i, d in enumerate(new):
+        rows[d] = end + 1 + i
     for d in days:
-        n = numbers[d]
-        at = rows.get(serial(d)) or rows.get(d.isoformat())
-        if not at:
-            end += 1
-            at = end
-        cells = {where["date"]: d.isoformat()}
-        for h, key in wanted:
-            v = n.get(key)
-            cells[where[h.lower()]] = (timeofday(v) if v else "") if key in ("first", "last") else v or 0
+        n, at, cells = numbers[d], rows[d], {}
+        for c, key in cols.items():
+            if key == "date":
+                if d in new:
+                    cells[c] = d.isoformat()
+            elif (at, c) not in keep:           # a formula of yours stays
+                v = n.get(key)
+                cells[c] = (timeofday(v) if v else "") if key in ("first", "last") else v or 0
         run = []
-        for c in sorted(cells) + [None]:        # neighbouring cells go in one piece; columns of your own are never touched
+        for c in sorted(cells) + [None]:        # neighbouring cells go in one piece; your other columns are never touched
             if run and (c is None or c != run[-1] + 1):
                 data.append({"range": f"{name}{letters(run[0])}{at}", "values": [[cells[x] for x in run]]})
                 run = []
             run.append(c)
-    grid, grow = tab.get("gridProperties", {}), []
-    for kind, need, have in (("ROWS", end, grid.get("rowCount", 1000)), ("COLUMNS", len(head), grid.get("columnCount", 26))):
-        if need > have:
-            grow.append({"appendDimension": {"sheetId": tab["sheetId"], "dimension": kind, "length": need - have + (200 if kind == "ROWS" else 5)}})
-    if grow:
-        google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": grow})
-    google("POST", f"{SHEETS}/{sid}/values:batchUpdate", token, json={"valueInputOption": "USER_ENTERED", "data": data})
+    if before:
+        google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": before})
+    if data:
+        google("POST", f"{SHEETS}/{sid}/values:batchUpdate", token, json={"valueInputOption": "USER_ENTERED", "data": data})
+
+
+def look_at(sid, token, tab_id=None):
+    """Open a picked sheet without writing to it. Without a tab, takes the one whose headings fit best. Returns the headings it can fill."""
+    info, fields = sheet_info(sid, token), day_numbers([sheet_today()[0]])[0]
+    tabs = [t for t in tabs_of(info) if tab_id in (None, str(t["sheetId"]))][:30]
+    if not tabs:
+        raise SheetError("That tab is not in the sheet any more.")
+    best = None
+    for t in tabs:
+        row, head, points = find_heading(read_cells(sid, tab_name(t["title"]) + "1:20", token), fields, True)
+        if best is None or points > best[0]:
+            best = (points, t, row, head)
+    _, t, row, head = best
+    set_kv("gs_tab", str(t["sheetId"]))
+    remember(info, t, row, head)
+    return [head[c] for c in match_columns(head, fields, True)]
 
 
 def sheet_time():
@@ -1121,7 +1262,12 @@ def google_callback():
 @app.get("/google/status")
 def google_status():
     h, m = map(int, sheet_time().split(":"))
-    return render_template("gsheet.html", ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
+    seen, picked = json.loads(get_kv("gs_seen") or "{}"), bool(get_kv("gs_picked"))
+    fields = [("Date", "date")] + day_numbers([sheet_today()[0]])[0]
+    cols = match_columns(seen.get("heads", []), fields[1:], picked)
+    fields += [(label(k[2:]), k) for k in dict.fromkeys(cols.values()) if k.startswith("o:") and k not in [f[1] for f in fields]]
+    return render_template("gsheet.html", picked=picked, seen=seen, fields=fields, columns=[(h, cols.get(i, "")) for i, h in enumerate(seen.get("heads", [])) if h],
+                           has_date="date" in cols.values(), ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
                            error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0))
 
 
@@ -1129,15 +1275,17 @@ def google_status():
 def google_connect():
     if not (GOOGLE_ID and GOOGLE_SECRET):
         return back("Google Sheets is not set up on the server yet.")
-    state = os.urandom(16).hex()
+    pick = request.args.get("pick") == "1"
+    state = ("pick" if pick else "") + os.urandom(16).hex()
     set_kv("gs_state", state)
+    more = dict(trigger_onepick="true", mimetypes="application/vnd.google-apps.spreadsheet") if pick else {}      # Google shows your sheets, and RingAt gets only the one you pick
     return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(dict(client_id=GOOGLE_ID, redirect_uri=google_callback(), response_type="code",
-                    scope=GOOGLE_SCOPE, access_type="offline", prompt="consent", state=state)))
+                    scope=GOOGLE_SCOPE, access_type="offline", prompt="consent", state=state, **more)))
 
 
 @app.get("/google/callback")
 def google_back():
-    state, done = get_kv("gs_state"), lambda ok, text: render_template("gdone.html", ok=ok, text=text)
+    state, done = get_kv("gs_state"), lambda ok, text, title=None: render_template("gdone.html", ok=ok, text=text, title=title)
     set_kv("gs_state", "")
     if not state or not hmac.compare_digest(state.encode(), request.args.get("state", "").encode()):
         return done(False, "This sign-in has expired. Go back to RingAt and click Connect Google Sheets again.")
@@ -1148,6 +1296,8 @@ def google_back():
                    redirect_uri=google_callback(), grant_type="authorization_code"))
     except SheetError as e:
         return done(False, str(e))
+    if state.startswith("pick"):
+        return choose_sheet(t, request.args.get("picked_file_ids", "").split(",")[0], done)
     if GOOGLE_SCOPE not in t.get("scope", "").split() or not t.get("refresh_token"):
         return done(False, "Google did not give RingAt permission to make a sheet. Try again and leave the box ticked.")
     set_kv("gs_refresh", t["refresh_token"])
@@ -1155,8 +1305,54 @@ def google_back():
     return done(not err, err or "Connected. Your sheet is ready.")
 
 
+def choose_sheet(t, sid, done):
+    if not re.fullmatch(r"[\w-]+", sid):
+        return done(False, "No sheet was chosen, so nothing changed.", "Nothing changed")
+    if not (t.get("refresh_token") or get_kv("gs_refresh")):
+        return done(False, "Google did not finish connecting. Try again.")
+    with sheet_lock:
+        same, was = sid == get_kv("gs_sheet"), {k: get_kv(k) for k in ("gs_tab", "gs_map", "gs_seen", "gs_url")}
+        try:
+            if not same:
+                set_kv("gs_map", "")
+            got = look_at(sid, t["access_token"], get_kv("gs_tab") if same and get_kv("gs_tab") else None)
+        except SheetError as e:
+            for k, v in was.items():
+                set_kv(k, v or "")
+            return done(False, str(e), "Nothing changed")
+        if not get_kv("gs_picked"):
+            set_kv("gs_own", get_kv("gs_sheet") or "")
+        set_kv("gs_sheet", sid); set_kv("gs_error", "")
+        if t.get("refresh_token"):
+            set_kv("gs_refresh", t["refresh_token"])
+        if not (same and get_kv("gs_picked")):
+            today, clock_ = sheet_today()
+            set_kv("gs_last", today.isoformat() if clock_ >= sheet_time() else ""); set_kv("gs_ok", "")
+        set_kv("gs_picked", "1")
+    names = ", ".join(got)
+    return done(True, (f"RingAt will fill in: {names}. " if got else "None of the headings match a RingAt number yet. ") + "Nothing has been written yet. Go back to Reports to check the columns.",
+                "Your sheet is connected")
+
+
 @app.post("/google/<action>")
 def google_action(action):
+    if action == "tab":
+        try:
+            with sheet_lock:
+                look_at(get_kv("gs_sheet"), google_token(), request.form.get("tab", ""))
+        except SheetError as e:
+            return back(str(e))
+        return back("Saved. Check the columns.")
+    if action == "columns":
+        keys = {"", "date"} | {k for _, k in day_numbers([sheet_today()[0]])[0]} | set(match_columns(json.loads(get_kv("gs_seen") or "{}").get("heads", []), [], True).values())
+        chosen = list(zip(request.form.getlist("h"), request.form.getlist("k")))
+        if any(k not in keys for _, k in chosen):
+            return back("Not saved. Refresh the page and try again.")
+        if sum(k == "date" for _, k in chosen) != 1:
+            return back("Not saved. Exactly one column has to be the date.")
+        set_kv("gs_map", json.dumps({h.strip().lower(): k for h, k in reversed(chosen)}))
+        set_kv("gs_error", "")
+        return back("Saved. Click Send now to fill in today, or leave it for the daily update.")
     if action == "send":
         return back(update_sheet() or "The sheet is up to date.")
     if action == "time":
@@ -1172,6 +1368,10 @@ def google_action(action):
             log.warning("Google did not confirm the disconnect")
         for k in ("gs_refresh", "gs_error", "gs_last"):
             set_kv(k, "")
+        if get_kv("gs_picked"):
+            set_kv("gs_sheet", get_kv("gs_own") or "")
+            for k in ("gs_picked", "gs_map", "gs_seen", "gs_tab", "gs_url"):
+                set_kv(k, "")
         return back("Google Sheets is disconnected. Your sheet is still in your Drive.")
     abort(404)
 

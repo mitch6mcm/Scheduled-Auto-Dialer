@@ -47,12 +47,12 @@ On the **Settings** tab, turn results on or off and add up to 12 of your own. Do
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
 ### Google Sheet
-Under **Reports**, **Connect Google Sheets** makes one sheet in your Google Drive and fills in one row per day at the time you choose. RingAt can only open the sheet it made. You can move columns, add your own and rename the file. Keep the headings in row 1, because RingAt finds its columns by name.
+Under **Reports**, **Connect Google Sheets** makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
 
 RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
 
 1. Create a project called RingAt in [Google Cloud](https://console.cloud.google.com/projectcreate).
-2. Search for **Google Sheets API** and click **Enable**.
+2. Search for **Google Sheets API** and click **Enable**. Do the same for **Google Picker API**.
 3. Open **Google Auth Platform**, enter the app name and your email, and choose **External**.
 4. Under **Audience**, click **Publish app**. Otherwise connections stop after 7 days.
 5. Under **Clients**, create a **Web application** client with the redirect URI `PUBLIC_URL/google/callback`.

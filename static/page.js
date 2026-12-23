@@ -335,7 +335,10 @@ $('dash').addEventListener('click', e => {
   if (p) { rep.view = p.dataset.period; rep.back = 0; } else if (b) rep.back = b.dataset.back; else return;
   loadReport();
 });
-addEventListener('focus', () => { if (location.hash === '#reports' && document.activeElement.id !== 'gst') fill('gsbox', '/google/status'); });   // back from Google's sign-in tab
+let gsDirty = false;
+addEventListener('input', e => { if (e.target.closest && e.target.closest('#gsbox')) gsDirty = true; });      // do not refresh over choices not saved yet
+addEventListener('submit', e => { if (e.target.closest('#gsbox')) gsDirty = false; });
+addEventListener('focus', () => { if (location.hash === '#reports' && !gsDirty) fill('gsbox', '/google/status'); });   // back from Google's sign-in tab
 setInterval(() => { if (!document.hidden && location.hash === '#reports') loadReport(); }, 5000);   // keeps up during a session
 
 // ----- dialer -----

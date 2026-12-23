@@ -620,36 +620,52 @@ def test_only_new_people_stops_mobile_calls_when_done(fresh, computer):
     hang_up(s); a.tick(time.time() + 1); assert not a.live_session()
 
 class FakeGoogle:
-    """Just enough of Google Sheets: one file, one grid, dates turned into serial numbers the way Sheets does."""
-    def __init__(self): self.grid, self.tab, self.dead, self.made, self.size, self.gone = {}, "Daily", False, 0, [1000, 26], False
+    """Just enough of Google Sheets: one file with tabs, dates turned into serial numbers the way Sheets does. A picked file is a second one."""
+    def __init__(self, title="RingAt daily numbers"): self.grid, self.tab, self.dead, self.made, self.size, self.gone, self.more, self.title, self.picked, self.asked = {}, "Daily", False, 0, [1000, 26], False, {}, title, None, []
     def cell(self, a1):
         import re as rx; m = rx.fullmatch(r"([A-Z]+)(\d+)", a1); c = 0
         for ch in m[1]: c = c * 26 + ord(ch) - 64
         return int(m[2]), c
+    def fill(self, rows, tab=None):
+        g = {(r, c): v for r, line in enumerate(rows, 1) for c, v in enumerate(line, 1) if v is not None}
+        if tab: self.more[tab] = g
+        else: self.grid = g
+    def read(self, rng, how):
+        name, rng = rng.rsplit("!", 1); name = name[1:-1].replace("''", "'"); g = self.grid if name == self.tab else self.more[name]; a_, b = rng.split(":")
+        show = lambda v: v if how == "FORMULA" or not str(v).startswith("=") else 0
+        if a_.isdigit(): lines = [[show(g.get((r, c), "")) for c in range(1, max([c for x, c in g if x == r], default=0) + 1)] for r in range(int(a_), int(b) + 1)]
+        else: assert a_ == b; c = self.cell(a_ + "1")[1]; lines = [[show(g[r, c])] if (r, c) in g else [] for r in range(1, max([r for r, _ in g], default=0) + 1)]
+        while lines and not [v for v in lines[-1] if v != ""]: lines.pop()
+        return {"values": lines} if lines else {}
     def __call__(self, method, url, token=None, **k):
         from urllib.parse import unquote; from datetime import date
         if "oauth2" in url:
             if self.dead: a.set_kv("gs_refresh", ""); raise a.SheetError("Google ended the connection. Click Connect Google Sheets again.")
             return {"access_token": "T", "refresh_token": "R", "scope": a.GOOGLE_SCOPE}
-        assert token == "T"; props = {"spreadsheetId": "S", "spreadsheetUrl": "https://docs.google.com/S", "sheets": [{"properties": {"sheetId": 7, "title": self.tab, "gridProperties": {"rowCount": self.size[0], "columnCount": self.size[1]}}}]}
+        assert token == "T"
+        if url.startswith(a.SHEETS + "/P"): return self.picked(method, url.replace(a.SHEETS + "/P", a.SHEETS + "/S"), token, **k)
+        if method == "POST": self.asked.append(url)
+        props = {"spreadsheetId": "S", "spreadsheetUrl": "https://docs.google.com/S", "properties": {"title": self.title}, "sheets": [{"properties": {"sheetId": 7 + i, "title": n, "gridProperties": {"rowCount": self.size[0], "columnCount": self.size[1]}}} for i, n in enumerate([self.tab, *self.more])]}
         if url == a.SHEETS: self.made += 1; self.grid, self.gone = {}, False; return props
         if self.gone: e = a.SheetError("gone"); e.status = 404; raise e
         if "fields=" in url: return props
         if url.endswith("values:batchUpdate"):
             for d in k["json"]["data"]:
-                rng = d["range"].rsplit("!", 1); assert rng[0] == "'" + self.tab.replace("'", "''") + "'"; r, c = self.cell(rng[1])
+                rng = d["range"].rsplit("!", 1); name = rng[0][1:-1].replace("''", "'"); g = self.grid if name == self.tab else self.more[name]; r, c = self.cell(rng[1])
                 for i, v in enumerate(d["values"][0]):
                     assert r <= self.size[0] and c + i <= self.size[1], "outside the grid"
                     if isinstance(v, str) and len(v) == 10 and v[4] == "-": v = (date.fromisoformat(v) - date(1899, 12, 30)).days
-                    self.grid[r, c + i] = v
+                    g[r, c + i] = v
             return {}
         if url.endswith(":batchUpdate"):
-            for x in k["json"]["requests"]: self.size[x["appendDimension"]["dimension"] == "COLUMNS"] += x["appendDimension"]["length"]
+            for x in k["json"]["requests"]:
+                if "appendDimension" in x: self.size[x["appendDimension"]["dimension"] == "COLUMNS"] += x["appendDimension"]["length"]
+                elif "insertDimension" in x:
+                    z = x["insertDimension"]["range"]; n = z["endIndex"] - z["startIndex"]; self.size[0] += n; names = [self.tab, *self.more]; name = names[z["sheetId"] - 7]
+                    g = self.grid if name == self.tab else self.more[name]; moved = {(r + n if r > z["startIndex"] else r, c): v for (r, c), v in g.items()}; g.clear(); g.update(moved)
+                else: assert "copyPaste" in x
             return {}
-        rng = unquote(url.split("/values/")[1].split("?")[0]).rsplit("!", 1)[1]
-        if rng == "1:1": n = max([c for r, c in self.grid if r == 1], default=0); return {"values": [[self.grid.get((1, c), "") for c in range(1, n + 1)]]} if n else {}
-        c = self.cell(rng.split(":")[0] + "1")[1]; n = max([r for r, x in self.grid if x == c and self.grid[r, x] != ""], default=0)
-        return {"values": [[self.grid[r, c]] if (r, c) in self.grid else [] for r in range(1, n + 1)]}
+        rng, how = url.split("/values/")[1].split("?"); return self.read(unquote(rng), how.split("=")[1].split("&")[0])
     def table(self):
         from datetime import date, timedelta; w = max(c for _, c in self.grid); h = [self.grid.get((1, c), "") for c in range(1, w + 1)]; out = {}
         for r in range(2, max(r for r, _ in self.grid) + 1):
@@ -658,7 +674,7 @@ class FakeGoogle:
 
 @pytest.fixture
 def gs(monkeypatch):
-    g = FakeGoogle(); monkeypatch.setattr(a, "google", g); monkeypatch.setattr(a, "GOOGLE_ID", "id"); monkeypatch.setattr(a, "GOOGLE_SECRET", "sec"); g.now = ["2026-12-22", "12:00"]
+    g = FakeGoogle(); monkeypatch.setattr(a, "google", g); monkeypatch.setattr(a.requests, "post", lambda *x, **k: None); monkeypatch.setattr(a, "GOOGLE_ID", "id"); monkeypatch.setattr(a, "GOOGLE_SECRET", "sec"); g.now = ["2026-12-22", "12:00"]
     from datetime import date; monkeypatch.setattr(a, "sheet_today", lambda: (date.fromisoformat(g.now[0]), g.now[1])); return g
 def dial(day, hour, outcome="voicemail", secs=0): a.q("insert into calls(phone,outcome,duration,at) values('+12125550111',?,?,?)", outcome, secs, datetime.fromisoformat(f"{day}T{hour}:00").replace(tzinfo=ZoneInfo("America/New_York")).timestamp())
 def connect():
@@ -679,7 +695,7 @@ def test_sheet_can_be_rearranged(gs):
     for c, x in enumerate(order, 1): gs.grid[1, c] = x; gs.grid[2, c] = "good day" if x == "My notes" else (Date_(2026, 12, 22) if x == "Date" else old[x])
     disp(name="Booked demo", then="done"); dial("2026-12-22", "10:00", "Booked demo", 90); assert "up to date" in post("/google/send"); h, t = gs.table(); r = t["2026-12-22"]
     assert len(t) == 1 and h == order + ["Booked demo"] and r["My notes"] == "good day" and r["Dials"] == 2 and r["Booked demo"] == 1 and r["Voicemail"] == 1
-    gs.grid[1, 3] = "Day"; assert "Date heading is missing" in post("/google/send")
+    gs.grid[1, 3] = "When"; assert "cannot find the date column" in post("/google/send")
 def Date_(y, m, d): from datetime import date; return (date(y, m, d) - date(1899, 12, 30)).days
 
 def test_sheet_problems(gs):
@@ -693,3 +709,46 @@ def test_sheet_problems(gs):
 def test_sheet_not_set_up_yet():
     x = web.get("/google/status", **AUTH).text; assert "disabled>Connect Google Sheets" in x and "Coming soon" in x and "client" not in x and 'href="/google/connect"' not in x and not a.sheet_due()
     assert [a.letters(n) for n in (0, 25, 26, 701, 702)] == ["A", "Z", "AA", "ZZ", "AAA"]
+
+def pick(gs, *rows, file="P", tabs={}):
+    if rows: gs.picked = FakeGoogle("My sales log"); gs.picked.tab = "Log"; gs.picked.fill(rows); [gs.picked.fill(v, n) for n, v in tabs.items()]
+    u = web.get("/google/connect?pick=1", **AUTH).headers["Location"]; assert "trigger_onepick=true" in u and "prompt=consent" in u and "google-apps.spreadsheet" in u and "drive.file" in u
+    return web.get("/google/callback", query_string={"state": a.get_kv("gs_state"), "code": "c", "picked_file_ids": file}, **AUTH).text
+def lines(g): return [[g.grid.get((r, c), "") for c in range(1, max(c for _, c in g.grid) + 1)] for r in range(1, max(r for r, _ in g.grid) + 1)]
+
+def test_pick_your_own_sheet(gs):
+    dial("2026-12-22", "09:00"); connect(); own = lines(gs); D = Date_(2026, 12, 21)
+    x = pick(gs, ["Mitch's numbers"], [], ["Date", "Mood", "Total Calls", "VMs", "No Answers", "Contact rate", "Conversations", "DNC", "Calls %"], [D, "ok", 50, 20, 10, "=E4/C4", 3, 0, ""], ["Total", "", "=SUM(C4:C4)"], tabs={"Notes": [["Ideas", "Date"]]})
+    assert "Your sheet is connected" in x and "Total Calls, VMs, No Answers, Conversations, DNC" in x and gs.picked.asked == [] and not a.sheet_due()       # nothing written on choosing
+    dial("2026-12-22", "10:00", "no answer"); dial("2026-12-22", "11:00", "interested", 90); s_ = web.get("/google/status", **AUTH).text
+    assert "My sales log" in s_ and "row 3 of your sheet" in s_ and "Nothing has been written" in s_ and '<option value="o:voicemail" selected' in s_ and s_.count('value="" selected') == 0
+    gs.now[1] = "20:00"; assert a.sheet_due(); a.daily_sheet(); g = lines(gs.picked)
+    assert g[3] == [D, "ok", 50, 20, 10, "=E4/C4", 3, 0, ""] and g[4] == [D + 1, "", 3, 1, 1, "", 1, 0, ""] and g[5][0] == "Total" and lines(gs) == own and gs.made == 1       # history, totals row and the old sheet untouched
+    gs.now[:] = ["2026-12-23", "20:00"]; a.set_kv("gs_tried", ""); a.daily_sheet(); g = lines(gs.picked); assert [r[0] for r in g[3:]] == [D, D + 1, D + 2, "Total"] and g[5][2] == 0
+
+def test_picked_sheet_columns_can_be_changed(gs):
+    disp(name="Booked demo", then="done"); pick(gs, ["Day", "Smiles", "Demos", "Booked Demos", "Dials"], ["12/21", 5, 1, 1, 9], ["Dec 22", 7, "", "", "=1+1"]); dial("2026-12-22", "10:00", "Booked demo", 90)
+    assert "up to date" in post("/google/send"); assert lines(gs.picked)[2] == ["Dec 22", 7, "", 1, "=1+1"]                      # text dates found, formula kept
+    c = lambda *k: web.post("/google/columns", data={"h": ["Day", "Smiles", "Demos", "Booked Demos", "Dials"], "k": list(k)}, follow_redirects=True, **AUTH).text
+    assert "Exactly one column" in c("", "dials", "", "", "") and "Not saved" in c("date", "nonsense", "", "", "") and "Saved" in c("date", "dials", "o:Booked demo", "", "")
+    post("/google/send"); assert lines(gs.picked)[2] == ["Dec 22", 1, 1, 1, "=1+1"] and lines(gs.picked)[1] == ["12/21", 5, 1, 1, 9]
+    gs.picked.grid[1, 6] = "Voicemails"; dial("2026-12-22", "11:00"); post("/google/send"); assert lines(gs.picked)[2][1] == 2 and lines(gs.picked)[2][5] == 1      # a heading added later just works
+
+def test_picked_sheet_tabs_and_blank(gs):
+    pick(gs, ["Ideas", "Budget"], tabs={"Calls": [["Date", "Dials", "Interested"]], "Empty": []}); s_ = web.get("/google/status", **AUTH).text; assert '<option value="8" selected>Calls' in s_
+    dial("2026-12-22", "10:00", "interested"); post("/google/send"); assert gs.picked.more["Calls"][2, 2] == 1 and gs.picked.more["Calls"][2, 3] == 1 and lines(gs.picked) == [["Ideas", "Budget"]]
+    assert "Check the columns" in post("/google/tab", tab="7") and "cannot find the date column" in post("/google/send") and "not in the sheet" in post("/google/tab", tab="99")
+    post("/google/tab", tab="9"); assert "This tab is empty" in web.get("/google/status", **AUTH).text; post("/google/send"); assert gs.picked.more["Empty"][1, 1] == "Date" and gs.picked.more["Empty"][2, 2] == 1
+
+def test_picked_sheet_problems(gs):
+    dial("2026-12-22", "09:00"); connect(); assert "nothing changed" in pick(gs, ["Date", "Dials"], file="") and not a.get_kv("gs_picked") and a.get_kv("gs_sheet") == "S"
+    gs.picked.gone = True; assert "Nothing changed" in pick(gs) and a.get_kv("gs_sheet") == "S"; gs.picked.gone = False; pick(gs); post("/google/send"); gs.picked.gone = True
+    assert "pick it again" in post("/google/send") and gs.made == 1; gs.picked.gone = False; a.set_kv("gs_last", "2026-12-20"); pick(gs); assert a.get_kv("gs_last") == "2026-12-20"      # same sheet again: missed days still get filled in
+    gs.now[:] = ["2026-12-22", "20:30"]; assert "up to date" in post("/google/send") and len(lines(gs.picked)) == 4; gs.dead = True; post("/google/send"); assert "Reconnect" in web.get("/google/status", **AUTH).text
+    gs.dead = False; post("/google/disconnect"); assert a.get_kv("gs_sheet") == "S" and not a.get_kv("gs_picked")
+
+def test_reading_dates_and_headings():
+    from datetime import date; n = date(2027, 1, 2); f = lambda v: a.read_date(v, n)
+    assert f("12/31") == date(2026, 12, 31) and f("Fri, Jan 1st") == date(2027, 1, 1) and f("Tuesday, December 22, 2026") == date(2026, 12, 22) and f(46378) == date(2026, 12, 22) and f("1/2/27") == n
+    assert f("Total") is None and f("") is None and f(12) is None and f("Monday") is None and f("2/30") is None
+    assert a.plain("# of No-Answers") == a.plain("no answer") == a.plain("Total no answers")
