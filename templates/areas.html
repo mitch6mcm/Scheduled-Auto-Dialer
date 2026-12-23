@@ -1,0 +1,1 @@
+{% if areas %}<p>Your leads' most common area codes that you do not have yet:</p><div class="row">{% for a, n, s in areas %}<button type="button" data-area="{{ a }}">{{ a }} <small>{{ s }}, {{ n }} lead{{ '' if n == 1 else 's' }}</small></button>{% endfor %}</div>{% endif %}

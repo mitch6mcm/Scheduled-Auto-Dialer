@@ -2,6 +2,7 @@
 <form method="post" action="/campaigns{{ '/%d'|format(c.id) if c }}" class="cform"><label for="{{ k }}name">Campaign name</label><input id="{{ k }}name" name="name" maxlength="60" value="{{ c.title if c else '' }}" placeholder="Morning calls">
 {% if not (c and c.picked) %}<label for="{{ k }}list">Lead list</label><select id="{{ k }}list" name="list_id">{% for l in lists %}<option value="{{ l.id }}" {{ 'selected' if c and c.list_id == l.id }}>{{ l.name }} ({{ l.total }} leads)</option>{% endfor %}</select>{% endif %}
 <label for="{{ k }}max">How many leads to call each session</label><input id="{{ k }}max" type="number" name="max_leads" min="1" max="99999" placeholder="All of them" value="{{ c.max_leads if c and c.max_leads else '' }}">
+<label for="{{ k }}pool">Call from</label><select id="{{ k }}pool" name="pool_id"><option value="0">Default ({% for p in pools if p.id == default_pool %}{{ p.name }}{% else %}main number{% endfor %})</option><option value="-1" {{ 'selected' if c and c.pool_id == -1 }}>Main number</option>{% for p in pools %}<option value="{{ p.id }}" {{ 'selected' if c and c.pool_id == p.id }}>Pool: {{ p.name }}</option>{% endfor %}</select>
 <label for="{{ k }}when">When</label><select id="{{ k }}when" name="when"><option value="repeat" {{ 'selected' if w == 'repeat' }}>Repeat on certain days</option><option value="once" {{ 'selected' if w == 'once' }}>Once, on a date</option><option value="hand" {{ 'selected' if w == 'hand' }}>No set time, I will start it</option></select>
 <div class="w repeat">{% for d in days %}<label class="in"><input type="checkbox" name="days" value="{{ loop.index0 }}" {{ 'checked' if (loop.index0|string in c.days if c and c.days else loop.index0 < 5) }}>{{ d }}</label>{% endfor %}</div>
 <div class="w once"><label for="{{ k }}date">Date</label><input id="{{ k }}date" type="date" name="date" value="{{ c.date if c else '' }}"></div>
@@ -49,7 +50,12 @@
 <p>If nobody picks up or presses 1, it calls again {{ set.again }} seconds later. If they hang up partway, it calls right back. It keeps going until every lead in that session has been called.</p>
 <form method="post" action="/accountability" class="row"><label for="ap">Mobile number</label><input id="ap" name="phone" type="tel" value="{{ acct.phone[2:] }}" placeholder="(212) 555-0123" required class="tel"><button>{{ 'Change number' if acct.ok else 'Save and confirm' }}</button></form>
 <p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} A session cannot be cancelled from the phone, only with Stop on the Calls tab. No reminder calls between 9 PM and 7:50 AM.</p></section></div>{% endif %}
+<div data-view="numbers" hidden><p><a href="#settings">Back to settings</a></p><h1>Phone numbers</h1>
+<div id="numbox"><section><p>Loading your numbers from Twilio.</p></section></div>
+<section id="buybox"><h2>Buy a number</h2><div id="areas"></div><div class="adddisp"><div><label for="ba">Area code</label><input id="ba" inputmode="numeric" maxlength="3" placeholder="212"></div><div><label for="bs">Or state</label><input id="bs" maxlength="20" placeholder="NY"></div><button type="button" class="go" id="bgo">Search</button></div><div id="found" aria-live="polite"></div></section>
+<div id="regbox"></div></div>
 <div data-view="settings" hidden><h1>Settings</h1>
+<section class="row between"><div><h2>Phone numbers</h2><p>Buy numbers, set up pools and area code matching, and register against spam labels.</p></div><a class="btn" href="#numbers">Manage phone numbers</a></section>
 {% if computer %}<div id="audio"><h2 class="part">Audio</h2>
 <section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Connect once so you can hear and talk. After that, leave this page open and sessions start by themselves. If it is not connected, RingAt calls your phone when Mobile is on. Otherwise no leads are called.</p></div><button id="go" class="go">Connect audio</button><button id="off" type="button" hidden>Disconnect</button></section>
 <section><label for="mic">Microphone: what they hear</label><select id="mic"><option value="default">System default</option></select>
@@ -85,4 +91,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=19"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=20"></script></html>

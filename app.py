@@ -7,6 +7,8 @@ from email.message import EmailMessage
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+import phonenumbers
+from phonenumbers import geocoder
 from flask import Flask, Response, abort, flash, redirect, render_template, request
 from twilio.base.exceptions import TwilioRestException
 from twilio.jwt.access_token import AccessToken
@@ -98,6 +100,10 @@ create table if not exists sessions(id integer primary key, list_id int, status 
 create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
   answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
 create table if not exists kv(k text primary key, v text);
+create table if not exists numbers(phone text primary key, sid text, callback int default 0);
+create table if not exists pools(id integer primary key, name text, match_area int default 0);
+create table if not exists pool_numbers(pool_id int, phone text, primary key(pool_id, phone));
+create table if not exists callbacks(id integer primary key, phone text, to_phone text, result text default 'missed', at real);
 create table if not exists campaign_leads(campaign_id int, lead_id int, primary key(campaign_id, lead_id));
 create index if not exists calls_at on calls(at);
 create index if not exists calls_phone on calls(phone, at);
@@ -131,7 +137,8 @@ def init_db():
         con.commit()
     for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0"),
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
-                             ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0")):
+                             ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
+                             ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -223,6 +230,53 @@ def reached_limit(s):
     return bool(s["max_leads"]) and one("select count(distinct lead_id) n from calls where session_id=? and outcome!='failed'", s["id"])["n"] >= s["max_leads"]
 
 
+# ---------- phone numbers and pools ----------
+def default_pool():
+    v = get_kv("default_pool")
+    return int(v) if v.isdigit() and one("select 1 from pools where id=?", v) else 0
+
+
+@functools.lru_cache(4096)
+def number_state(phone):
+    """State a US number's area code belongs to, or ''."""
+    try:
+        place = geocoder.description_for_number(phonenumbers.parse(phone), "en").split(",")[-1].strip()
+    except phonenumbers.NumberParseException:
+        return ""
+    return "DC" if place == "Washington D.C." else norm_state(place)
+
+
+def pick_number(pool_id, lead):
+    """Caller ID for this lead: the number in the pool dialed from least in the last 24 hours.
+    With area matching on, numbers with the lead's own area code come first, then ones from the same state."""
+    pool = one("select * from pools where id=?", pool_id) if pool_id > 0 else None
+    rows = q("""select n.phone, count(c.id) dials, coalesce(max(c.at), 0) last from pool_numbers p join numbers n on n.phone=p.phone
+                left join calls c on c.from_phone=n.phone and c.at>? where p.pool_id=? group by n.phone""", time.time() - 86400, pool_id) if pool else []
+    if not rows:
+        return FROM
+    if pool["match_area"]:
+        state = lead["state"] or number_state(lead["phone"])
+        rows = ([r for r in rows if r["phone"][2:5] == lead["phone"][2:5]] or [r for r in rows if state and number_state(r["phone"]) == state] or rows)
+    return min(rows, key=lambda r: (r["dials"], r["last"], r["phone"]))["phone"]
+
+
+def callback_url():
+    return f"{PUBLIC_URL}/twiml/inbound"
+
+
+def sync_numbers():
+    """Copy the list of numbers you own from Twilio. Returns an error message, or ''."""
+    try:
+        found = [(norm_phone(n.phone_number), n.sid, int((n.voice_url or "").split("?")[0] == callback_url())) for n in client.incoming_phone_numbers.list(limit=500)]
+    except Exception as e:
+        log.exception("could not list numbers")
+        return f"Could not reach Twilio: {getattr(e, 'msg', e)}"
+    with lock:
+        q("delete from numbers")
+        many("insert or replace into numbers values(?,?,?)", [f for f in found if f[0]])
+    return ""
+
+
 # ---------- sessions ----------
 def live_session():
     return one("select * from sessions where status in (?,?,?) order by id desc limit 1", *LIVE)
@@ -300,8 +354,9 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
             list_id, max_leads = c["list_id"], c["max_leads"]
         if not (c and c["picked"]) and not one("select 1 from lists where id=?", list_id):
             return "That list no longer exists."
-        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title) values(?,?,?,?,?,?,?,?)",
-                list_id, "calling_you", start_at or time.time(), time.time(), dial_mode(), campaign, max_leads, c["name"] if c else "")
+        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title,pool_id) values(?,?,?,?,?,?,?,?,?)",
+                list_id, "calling_you", start_at or time.time(), time.time(), dial_mode(), campaign, max_leads, c["name"] if c else "",
+                (c and c["pool_id"]) or default_pool())
         ring_me(sid)
         return ""
 
@@ -373,7 +428,7 @@ def next_lead(list_id, campaign=0, session=0, max_lookups=4):
     lookups = later = over = 0
     skip = lambda l, why: q("update leads set status='skipped', reason=? where id=?", why, l["id"])
     for l in lead_queue(list_id, campaign, session):
-        if l["phone"] in (MY_PHONE, FROM, backup_phone()):
+        if l["phone"] in (MY_PHONE, FROM, backup_phone()) or one("select 1 from numbers where phone=?", l["phone"]):
             skip(l, "your own number"); continue
         if capped(l):
             over += 1; continue
@@ -514,9 +569,10 @@ def next_call():
                 return twiml(r)
             end_session(s["id"], "done", why)
             return bye(why)
-        cid = q("insert into calls(session_id,lead_id,phone,at) values(?,?,?,?)", s["id"], lead["id"], lead["phone"], time.time())
+        caller = pick_number(s["pool_id"], lead)
+        cid = q("insert into calls(session_id,lead_id,phone,at,from_phone) values(?,?,?,?,?)", s["id"], lead["id"], lead["phone"], time.time(), caller)
         q("update leads set attempts=attempts+1, status='retry' where id=?", lead["id"])
-    d = Dial(caller_id=FROM, timeout=RING_SECONDS, hangup_on_star=True, action=f"/twiml/after?s={s['id']}&c={cid}")
+    d = Dial(caller_id=caller, timeout=RING_SECONDS, hangup_on_star=True, action=f"/twiml/after?s={s['id']}&c={cid}")
     detect = {} if s["mode"] == "manual" else dict(machine_detection="Enable", amd_status_callback=f"{PUBLIC_URL}/hook/amd?c={cid}")
     d.number(lead["phone"], **detect,
              status_callback=f"{PUBLIC_URL}/hook/lead?c={cid}", status_callback_event="initiated answered completed")
@@ -733,6 +789,8 @@ def run_scheduler():
             n += 1
             if n % 12 == 0:
                 reconcile()
+            if n % 720 == 1 and client:       # hourly: notice numbers added or released on Twilio's site
+                sync_numbers()
         except Exception:
             log.exception("scheduler error")
         time.sleep(5)
@@ -783,7 +841,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time())
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time())
 
 
 @app.get("/health")
@@ -1061,6 +1119,284 @@ def confirm_phone():
     return twiml(r)
 
 
+# ---------- phone number pages ----------
+TOLL_FREE = ("800", "888", "877", "866", "855", "844", "833")
+REGISTRATIONS = {   # Twilio's fixed policy ids
+    "shaken": ("STIR/SHAKEN", "RN7a97559effdf62d00f4298208492a5ea"),
+    "integrity": ("Voice Integrity", "RN5b3660f9598883b1df4e77f77acefba0"),
+    "cnam": ("Caller ID name", "RNf3db3cd1fe25fcfd3c3ded065c8fea53")}
+REG_STATUS = {"twilio-approved": "Approved", "in-review": "Twilio is reviewing it", "pending-review": "Waiting for Twilio to review it",
+              "draft": "Started, not sent yet", "twilio-rejected": "Rejected"}
+USE_CASES = ("Telemarketing", "Lead Generation", "Lead Management", "Outbound Dialer", "Appointment Scheduling", "Customer Support")
+
+
+@app.template_filter("tel")
+def tel(p):
+    return f"({p[2:5]}) {p[5:8]}-{p[8:]}" if p and re.fullmatch(r"\+1\d{10}", p) else p
+
+
+def number_stats():
+    now, out = time.time(), []
+    names = {r["phone"]: [] for r in q("select phone from numbers")}
+    for r in q("select p.phone, o.name from pool_numbers p join pools o on o.id=p.pool_id"):
+        names.get(r["phone"], []).append(r["name"])
+    def rate(phone, a, b):
+        r = one("""select count(*) n, sum(answered=1 and outcome!='voicemail') y from calls where at>? and at<=? and outcome!='failed'
+                   and (from_phone=? or (from_phone='' and ?=?))""", a, b, phone, phone, FROM)
+        return r["n"], round(100 * (r["y"] or 0) / r["n"]) if r["n"] else None
+    for n in q("select * from numbers order by phone!=?, phone", FROM):
+        week, pct = rate(n["phone"], now - 7 * 86400, now)
+        before, old = rate(n["phone"], now - 14 * 86400, now - 7 * 86400)
+        out.append(dict(n) | dict(state=number_state(n["phone"]), pools=names[n["phone"]], main=n["phone"] == FROM, day=rate(n["phone"], now - 86400, now)[0],
+                                  week=week, pct=pct, dropped=week >= 30 and before >= 30 and old and pct <= old * 0.6))
+    return out
+
+
+@app.get("/numbers")
+def numbers_page():
+    error = sync_numbers() if client else "Finish setting up Twilio first."
+    pools = [dict(p) | {"phones": {r["phone"] for r in q("select phone from pool_numbers where pool_id=?", p["id"])}} for p in q("select * from pools order by name")]
+    return render_template("numbers.html", error=error, numbers=number_stats(), pools=pools, default_pool=default_pool(), forward=forward_to(), main=FROM,
+        callbacks=q("select b.*, (select name from leads where phone=b.phone limit 1) name from callbacks b order by b.id desc limit 15"))
+
+
+@app.get("/numbers/areas")
+def lead_areas():
+    """Area codes your leads have most, that you do not own a number in yet."""
+    own = {r["phone"][2:5] for r in q("select phone from numbers")}
+    rows = q("select substr(phone,3,3) code, count(distinct phone) n from leads group by code order by n desc limit 40")
+    return render_template("areas.html", areas=[(r["code"], r["n"], number_state(f"+1{r['code']}5550123")) for r in rows if r["code"] not in own][:8])
+
+
+@app.get("/numbers/search")
+def search_numbers():
+    area, state, found, error, price = request.args.get("area", "").strip(), norm_state(request.args.get("state")), [], "", None
+    if not re.fullmatch(r"[2-9]\d\d", area) and not state:
+        error = "Enter a 3-digit area code or a state."
+    else:
+        try:
+            how = {"area_code": int(area)} if area else {"in_region": state}
+            found = [n.phone_number for n in client.available_phone_numbers("US").local.list(voice_enabled=True, limit=12, **how)]
+        except Exception as e:
+            error = f"Twilio could not search: {getattr(e, 'msg', e)}"
+        try:
+            prices = client.pricing.v1.phone_numbers.countries("US").fetch().phone_number_prices
+            price = next(p["current_price"] for p in prices if p["number_type"] == "local")
+        except Exception:
+            log.warning("no price from Twilio")
+    return render_template("found.html", found=found, error=error, price=price, pools=q("select * from pools order by name"), forward=forward_to())
+
+
+@app.post("/numbers/buy")
+def buy_number():
+    phone = norm_phone(request.form.get("phone"))
+    if not phone or not client:
+        return back("Pick a number from the search first.")
+    with lock:                     # a double click must not buy twice
+        if one("select 1 from numbers where phone=?", phone):
+            return back(f"You already own {tel(phone)}.")
+        try:
+            n = client.incoming_phone_numbers.create(phone_number=phone, friendly_name="RingAt", voice_url=callback_url(), voice_method="POST")
+        except Exception as e:
+            log.exception("could not buy number")
+            return back(f"Not bought. Twilio said: {getattr(e, 'msg', e)}")
+        q("insert or replace into numbers values(?,?,1)", phone, n.sid)
+        pool = one("select * from pools where id=?", request.form.get("pool_id", 0))
+        if pool:
+            q("insert or ignore into pool_numbers values(?,?)", pool["id"], phone)
+    return back(f"You bought {tel(phone)}" + (f" and it is in {pool['name']}." if pool else ".") + " Add it to your registrations below before you call from it a lot.")
+
+
+@app.post("/numbers/<action>")
+def change_number(action):
+    n = one("select * from numbers where phone=?", norm_phone(request.form.get("phone")) or "")
+    if not n:
+        return back("That number is not on your Twilio account.")
+    if action == "callbacks":
+        try:
+            client.incoming_phone_numbers(n["sid"]).update(voice_url="" if n["callback"] else callback_url(), voice_method="POST")
+        except Exception as e:
+            return back(f"Not changed. Twilio said: {getattr(e, 'msg', e)}")
+        q("update numbers set callback=? where phone=?", 0 if n["callback"] else 1, n["phone"])
+        return back()
+    if action == "release":
+        if n["phone"] == FROM:
+            return back("This is your main number, set on the server. Change TWILIO_NUMBER there before giving it up.")
+        if live_session():
+            return back("Stop the running session first.")
+        try:
+            client.incoming_phone_numbers(n["sid"]).delete()
+        except Exception as e:
+            return back(f"Not released. Twilio said: {getattr(e, 'msg', e)}")
+        q("delete from numbers where phone=?", n["phone"]); q("delete from pool_numbers where phone=?", n["phone"])
+        return back(f"{tel(n['phone'])} released. You are no longer paying for it.")
+    abort(404)
+
+
+@app.post("/pools")
+@app.post("/pools/<int:i>")
+def save_pool(i=0):
+    f = request.form
+    if i and not one("select 1 from pools where id=?", i):
+        return back("That pool no longer exists.")
+    if f.get("delete") and i:
+        q("delete from pools where id=?", i); q("delete from pool_numbers where pool_id=?", i); q("update schedules set pool_id=0 where pool_id=?", i)
+        return back("Pool deleted. Its numbers are still yours.")
+    name = " ".join(f.get("name", "").split())[:40]
+    phones = [p for p in f.getlist("phones") if one("select 1 from numbers where phone=?", p)]
+    if not name:
+        return back("Not saved. Give the pool a name.")
+    if not phones:
+        return back("Not saved. Tick at least one number.")
+    with lock:
+        if i:
+            q("update pools set name=?, match_area=? where id=?", name, int(bool(f.get("match"))), i)
+        else:
+            i = q("insert into pools(name,match_area) values(?,?)", name, int(bool(f.get("match"))))
+        q("delete from pool_numbers where pool_id=?", i)
+        many("insert into pool_numbers values(?,?)", [(i, p) for p in phones])
+    return back(f"{name} saved.")
+
+
+@app.post("/pools/default")
+def set_default_pool():
+    v = request.form.get("pool_id", "")
+    set_kv("default_pool", v if v.isdigit() else "")
+    return back("Saved.")
+
+
+# ---------- people calling your numbers back ----------
+def forward_to():
+    a = acct()
+    return a["phone"] if a["ok"] else MY_PHONE
+
+
+@app.post("/twiml/inbound")
+@twilio_only
+def inbound():
+    phone, to = norm_phone(request.form.get("From")), norm_phone(request.form.get("To")) or ""
+    r = VoiceResponse()
+    if request.form.get("Digits") == "9":
+        if phone:
+            block(phone)
+            q("update callbacks set result='asked not to be called' where id=(select max(id) from callbacks where phone=?)", phone)
+        return bye("You will not get any more calls from us. Goodbye.")
+    target = forward_to()
+    if not request.args.get("go"):
+        q("insert into callbacks(phone,to_phone,at) values(?,?,?)", phone or "unknown", to, time.time())
+        g = Gather(num_digits=1, timeout=2, action="/twiml/inbound?go=1", finish_on_key="")
+        g.say("Thanks for calling back. Please hold, or press 9 to stop getting calls from us.")
+        r.append(g)
+        r.redirect("/twiml/inbound?go=1")
+        return twiml(r)
+    if target and phone != target:
+        d = Dial(timeout=20, action="/twiml/inbound/done")
+        d.number(target)
+        r.append(d)
+        return twiml(r)
+    return bye("Sorry, nobody can take your call right now. Goodbye.")
+
+
+@app.post("/twiml/inbound/done")
+@twilio_only
+def inbound_done():
+    if request.form.get("DialCallStatus") in ("completed", "answered"):
+        q("update callbacks set result='connected' where id=(select max(id) from callbacks where phone=?)", norm_phone(request.form.get("From")) or "unknown")
+        return bye()
+    r = VoiceResponse()
+    g = Gather(num_digits=1, timeout=4, action="/twiml/inbound", finish_on_key="")
+    g.say("Sorry we missed you. To stop getting calls from us, press 9. Otherwise, you can hang up.")
+    r.append(g)
+    r.hangup()
+    return twiml(r)
+
+
+# ---------- registrations in Twilio's Trust Hub ----------
+def trust():
+    return client.trusthub.v1
+
+
+def registration_state():
+    profiles = trust().customer_profiles.list(limit=50)
+    order = {k: i for i, k in enumerate(REG_STATUS)}
+    best = lambda xs: min(xs, key=lambda x: order.get(x.status, 9), default=None)
+    products = trust().trust_products.list(limit=200)
+    return best(profiles), {k: best([p for p in products if p.policy_sid == policy]) for k, (_, policy) in REGISTRATIONS.items()}
+
+
+def add_numbers(assignments, sids):
+    """Add numbers to a profile or registration, skipping ones already there. Returns how many were added."""
+    have = {a.channel_endpoint_sid for a in assignments.list(limit=1000)}
+    for s in (new := [s for s in sids if s not in have]):
+        assignments.create(channel_endpoint_type="phone-number", channel_endpoint_sid=s)
+    return len(new)
+
+
+@app.get("/numbers/registrations")
+def registrations():
+    error, profile, regs = "", None, []
+    own = {r["sid"]: r["phone"] for r in q("select sid, phone from numbers")}
+    try:
+        profile, products = registration_state()
+        for k, (name, _) in REGISTRATIONS.items():
+            p, on = products[k], 0
+            if p:
+                on = len({a.channel_endpoint_sid for a in trust().trust_products(p.sid).trust_products_channel_endpoint_assignment.list(limit=1000)} & set(own))
+            can = len([x for x in own.values() if k != "cnam" or x[2:5] not in TOLL_FREE])
+            regs.append(dict(kind=k, name=name, status=p.status if p else "", label=REG_STATUS.get(p.status, p.status) if p else "Not registered", on=on, can=can))
+    except Exception as e:
+        log.exception("could not read registrations")
+        error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
+    return render_template("registrations.html", error=error, profile=profile, plabel=REG_STATUS.get(profile.status, profile.status) if profile else "", regs=regs, uses=USE_CASES)
+
+
+@app.post("/numbers/register/<kind>")
+def register(kind):
+    if kind not in REGISTRATIONS:
+        abort(404)
+    f, (name, policy) = request.form, REGISTRATIONS[kind]
+    display = " ".join(f.get("display", "").split())
+    try:
+        with lock:
+            profile, products = registration_state()
+            if not profile or profile.status != "twilio-approved":
+                return back("Twilio has to approve your Business Profile first.")
+            p = products[kind] if products[kind] and products[kind].status != "twilio-rejected" else None
+            sent = p and p.status != "draft"
+            if not sent and kind == "cnam" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9., ]{0,14}", display):
+                return back("Not sent. The name can be up to 15 letters, numbers, spaces, periods and commas, and starts with a letter.")
+            if not sent and kind == "integrity" and not (f.get("use_case") in USE_CASES and re.fullmatch(r"[1-9]\d{0,6}", f.get("employees", "")) and re.fullmatch(r"[1-9]\d{0,6}", f.get("volume", ""))):
+                return back("Not sent. Pick what the calls are for, and enter whole numbers for employees and calls a day.")
+            sids = [r["sid"] for r in q("select * from numbers") if kind != "cnam" or r["phone"][2:5] not in TOLL_FREE]
+            if not sids:
+                return back("You need a phone number first.")
+            add_numbers(trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment, sids)
+            if not p:
+                p = trust().trust_products.create(friendly_name=f"RingAt {name}", email=profile.email, policy_sid=policy)
+            box = trust().trust_products(p.sid)
+            if not sent:
+                linked = {e.object_sid for e in box.trust_products_entity_assignments.list(limit=50)}
+                if profile.sid not in linked:
+                    box.trust_products_entity_assignments.create(object_sid=profile.sid)
+                if kind != "shaken":
+                    for old in [e for e in box.trust_products_entity_assignments.list(limit=50) if e.object_sid.startswith("IT")]:   # details from an earlier try
+                        box.trust_products_entity_assignments(old.sid).delete()
+                    info = (dict(type="cnam_information", attributes={"cnam_display_name": display}) if kind == "cnam" else
+                            dict(type="voice_integrity_information", attributes={"use_case": f["use_case"], "business_employee_count": f["employees"],
+                                                                                "average_business_day_call_volume": f["volume"], "notes": ""}))
+                    user = trust().end_users.create(friendly_name=f"RingAt {name}", **info)
+                    box.trust_products_entity_assignments.create(object_sid=user.sid)
+            n = add_numbers(box.trust_products_channel_endpoint_assignment, sids)
+            if not sent:
+                box.update(status="pending-review")
+    except Exception as e:
+        log.exception("registration failed")
+        return back(f"{name} did not go through. Twilio said: {getattr(e, 'msg', e)}")
+    if sent:
+        return back(f"Added {n} number{'' if n == 1 else 's'} to {name}.")
+    return back(f"{name} sent to Twilio for review.")
+
+
 # ---------- headset page ----------
 
 
@@ -1251,6 +1587,9 @@ def save_campaign(i=0):
         list_id = int(f["list_id"])
     else:
         return back("Not saved. Pick a lead list.")
+    pool = int(f["pool_id"]) if re.fullmatch(r"-1|\d+", f.get("pool_id", "")) else 0
+    if pool > 0 and not one("select 1 from pools where id=?", pool):
+        pool = 0
     when = f.get("when") if f.get("when") in ("repeat", "once", "hand") else "once" if f.get("date") else "repeat"
     days = "".join(d for d in f.getlist("days") if d in list("0123456")) if when == "repeat" else ""
     try:
@@ -1268,11 +1607,11 @@ def save_campaign(i=0):
         name = old["name"] if old and old["name"] else one("select name from lists where id=?", list_id)["name"] if list_id else "Picked contacts"
     with lock:
         if old:
-            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=? where id=?", name, list_id, int(n or 0), days, at, tz, date, i)
+            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, i)
             if (old["days"], old["at"], old["tz"], old["date"]) != (days, at, tz, date):      # new time: let it run again, even today
                 q("update schedules set last_run='', enabled=1 where id=?", i)
         else:
-            q("insert into schedules(name,list_id,max_leads,days,at,tz,date) values(?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date)
+            q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id) values(?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool)
     return back(f"{name} saved.")
 
 

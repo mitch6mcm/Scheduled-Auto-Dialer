@@ -8,9 +8,9 @@ function screen() {
   const tab = views.some(v => v.dataset.view === want) ? want : 'campaigns';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
+    if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -253,6 +253,23 @@ $('dash').addEventListener('click', async e => {
   catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
 });
 
+// ----- phone numbers -----
+async function fill(id, url) {
+  try { const r = await fetch(url); if (!r.ok) throw Error(); $(id).innerHTML = await r.text(); }
+  catch (e) { $(id).textContent = 'Could not load this. Check your connection and open the page again.'; }
+}
+async function loadNumbers() { await fill('numbox', '/numbers'); fill('areas', '/numbers/areas'); fill('regbox', '/numbers/registrations'); }
+async function findNumbers() {
+  $('found').textContent = 'Searching.';
+  await fill('found', '/numbers/search?' + new URLSearchParams({ area: $('ba').value.trim(), state: $('ba').value.trim() ? '' : $('bs').value.trim() }));
+}
+$('dash').addEventListener('click', e => {
+  const a = e.target.closest('[data-area]');
+  if (a) { $('ba').value = a.dataset.area; $('bs').value = ''; }
+  if (a || e.target.id === 'bgo') findNumbers();
+});
+$('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
+
 // ----- reports -----
 const rep = { view: 'day', back: 0 };
 let repAsked = 0;
@@ -301,14 +318,14 @@ setInterval(refreshLive, 3000);
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings], [data-view=numbers], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    const keep = ['audio', 'state'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
-    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
+    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });

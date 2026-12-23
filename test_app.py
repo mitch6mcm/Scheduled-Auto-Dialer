@@ -473,3 +473,77 @@ def test_countdown_follows_the_switch():
     assert "No campaign is turned on" in nxt_()
     a.q("insert into schedules(name,list_id,days,at,tz,date,enabled) values('Old',?,'','09:00','America/New_York','2020-01-01',0)", lid)
     assert "has passed" in camp(f"/{a.one('select max(id) i from schedules')['i']}/toggle")
+
+from fake_twilio import fake
+@pytest.fixture
+def tel(monkeypatch):
+    for t in "numbers pools pool_numbers callbacks".split(): a.q(f"delete from {t}")
+    c = fake(["+12125550100", "+13055550101", "+17865550102", "+14155550103"]); c.lookups.v2.phone_numbers.side_effect = lambda p: NS(fetch=lambda fields: NS(valid=True, line_type_intelligence={"type": "landline"}))
+    n = iter(range(1, 99)); c.calls.create.side_effect = lambda **k: NS(sid=f"ME{next(n)}"); monkeypatch.setattr(a, "client", c); assert a.sync_numbers() == ""
+    yield c
+    for t in "numbers pools pool_numbers callbacks".split(): a.q(f"delete from {t}")
+def post(path, **k): return web.post(path, data=k, follow_redirects=True, **AUTH).text
+def pool(name="P", phones=("+12125550100", "+13055550101", "+17865550102", "+14155550103"), **k):
+    post("/pools", name=name, phones=list(phones), **k); return a.one("select max(id) i from pools")["i"]
+def used(): return [r["from_phone"] for r in a.q("select from_phone from calls order by id")]
+def run_all(cid):
+    s = go(cid)
+    while "Dial" in (x := nxt(s)): assert f'callerId="{used()[-1]}"' in x; after(s, DialCallStatus="no-answer")
+
+def test_pool_spreads_evenly(tel):
+    many_ = "phone,state\n" + "".join(f"21255502{i:02},NY\n" for i in range(12)); p = pool()
+    run_all(new_camp(list_id=upload(many_), pool_id=str(p))); u = used(); assert len(u) == 12 and all(u.count(x) == 3 for x in set(u)) and len(set(u)) == 4
+    a.q("delete from calls"); post("/pools/default", pool_id=str(p)); run_all(new_camp(list_id=upload(many_))); assert len(set(used())) == 4       # default pool
+    a.q("delete from calls"); run_all(new_camp(list_id=upload(many_), pool_id="-1")); assert set(used()) == {a.FROM}                               # main number chosen
+    post(f"/pools/{p}", delete="1"); assert a.default_pool() == 0 and a.pick_number(p, {"phone": "+12125550111", "state": ""}) == a.FROM
+
+def test_pool_matches_area(tel):
+    p = pool(match="1"); pick = lambda ph, st="": a.pick_number(p, {"phone": ph, "state": st})
+    assert pick("+13055559999") == "+13055550101" and pick("+17865559999") == "+17865550102"       # same area code
+    assert pick("+18135559999") in ("+13055550101", "+17865550102")                                # Tampa: same state
+    assert pick("+16025559999", "CA") == "+14155550103"                                            # moved: goes by the state in the list
+    seen = set()
+    for i in range(4):
+        n = pick("+16025559999"); seen.add(n); a.q("insert into calls(phone,from_phone,at) values('+16025559999',?,?)", n, time.time())
+    assert len(seen) == 4                                                                           # nothing nearby: spread over all
+    q_ = pool("No match"); assert a.pick_number(q_, {"phone": "+13055559999", "state": "FL"}) is not None
+
+def test_buy_once_and_release(tel):
+    x = web.get("/numbers/search?area=305", **AUTH).text; assert "$1.15" in x and "(305) 555-0160" in x and "Enter a 3-digit" in web.get("/numbers/search?area=1", **AUTH).text
+    p = pool(); assert "You bought (305) 555-0160 and it is in P" in post("/numbers/buy", phone="+13055550160", pool_id=str(p)); assert "already own" in post("/numbers/buy", phone="+13055550160")
+    assert tel.bought == ["+13055550160"] and tel.owned["+13055550160"].voice_url == "https://d.example.com/twiml/inbound"
+    assert "main number" in post("/numbers/release", phone=a.FROM); post("/numbers/release", phone="+13055550160"); assert "+13055550160" not in tel.owned and not a.one("select 1 from pool_numbers where phone='+13055550160'")
+    tel.incoming_phone_numbers.create = MagicMock(side_effect=Exception("Insufficient funds")); assert "Not bought. Twilio said: Insufficient funds" in post("/numbers/buy", phone="+13055550161")
+    assert web.post("/numbers/buy", data={"phone": "+13055550161"}).status_code == 401
+
+def test_callbacks(tel, computer):
+    post("/numbers/callbacks", phone="+13055550101"); assert tel.owned["+13055550101"].voice_url.endswith("/twiml/inbound")
+    who = dict(From="+12125550111", To="+13055550101"); turn_on(); a.set_kv("acct_on", "0")
+    assert "press 9" in tw("/twiml/inbound", **who); x = tw("/twiml/inbound?go=1", **who); assert CELL in x and "<Dial" in x
+    tw("/twiml/inbound/done", DialCallStatus="completed", **who); assert a.one("select result from callbacks")["result"] == "connected"
+    assert "Sorry we missed you" in tw("/twiml/inbound/done", DialCallStatus="no-answer", **who)
+    tw("/twiml/inbound?go=1", Digits="9", **who); assert a.one("select 1 from dnc where phone='+12125550111'")
+    assert "<Dial" not in tw("/twiml/inbound?go=1", From=CELL, To="+13055550101")                   # you calling yourself: no loop
+    assert web.post("/twiml/inbound", data=who).status_code == 403
+    x = web.get("/numbers", **AUTH).text; assert "Recent callbacks" in x and "(305) 555-0101" in x and 'aria-checked="true"' in x
+
+def test_registrations(tel):
+    get = lambda: web.get("/numbers/registrations", **AUTH).text
+    assert get().count("Not registered") == 3 and "sent to Twilio" in post("/numbers/register/shaken")
+    sh = next(iter(tel.products.values())); assert sh.status == "pending-review" and [r.object_sid for r in sh.things.rows] == ["BUprofile"] and len(sh.nums.rows) == 4 and not tel.ends
+    assert "Not sent" in post("/numbers/register/cnam", display="1 Bad Name!") and "Not sent" in post("/numbers/register/integrity", use_case="x", employees="1", volume="5") and len(tel.products) == 1
+    tel.owned["+18005550199"] = NS(phone_number="+18005550199", sid="PNtollfree", voice_url=""); a.sync_numbers()
+    post("/numbers/register/cnam", display="Mitch Sales"); assert tel.ends[0]["attributes"] == {"cnam_display_name": "Mitch Sales"} and len(list(tel.products.values())[1].nums.rows) == 4      # no toll-free
+    post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100"); assert tel.ends[1]["type"] == "voice_integrity_information"
+    sh.status = "twilio-approved"; assert "4 of 5 numbers added" in get() and "Added 1 number to STIR/SHAKEN" in post("/numbers/register/shaken") and len(sh.nums.rows) == 5 and sh.status == "twilio-approved" and len(tel.products) == 3
+
+def test_registration_can_be_retried_after_an_error(tel):
+    make = tel.trusthub.v1.end_users.create; tel.trusthub.v1.end_users.create = MagicMock(side_effect=Exception("Bad details"))
+    assert "did not go through. Twilio said: Bad details" in post("/numbers/register/cnam", display="Mitch"); tel.trusthub.v1.end_users.create = make
+    post("/numbers/register/cnam", display="Mitch"); p = list(tel.products.values()); assert len(p) == 1 and p[0].status == "pending-review" and len(p[0].things.rows) == 2
+
+def test_registration_needs_business_profile(monkeypatch):
+    c = fake(profile="pending-review"); monkeypatch.setattr(a, "client", c); a.sync_numbers()
+    assert "approve your Business Profile first" in post("/numbers/register/shaken") and not c.products and "Register</button>" not in web.get("/numbers/registrations", **AUTH).text
+    monkeypatch.setattr(a, "client", fake(profile=None)); assert "Not started" in web.get("/numbers/registrations", **AUTH).text
+    c.trusthub.v1.customer_profiles.list.side_effect = Exception("boom"); monkeypatch.setattr(a, "client", c); assert "Could not read" in web.get("/numbers/registrations", **AUTH).text; a.q("delete from numbers")

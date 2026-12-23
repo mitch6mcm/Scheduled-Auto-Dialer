@@ -52,6 +52,15 @@ In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answ
 ## Reports
 The **Reports** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
 
+## Phone numbers
+Under **Settings**, open **Manage phone numbers**.
+
+- **Buy and release** US numbers on your Twilio account.
+- **Pools** spread calls evenly: each call uses the number that dialed least in the last 24 hours. With area matching on, a number with the lead's area code is used first, then one from the same state, then any. Pick a default pool, or one for each campaign.
+- **Callbacks** connects people who call a number back to the phone confirmed under **Mobile**, and lets them press 9 to stop getting calls. Turn it on for every number you call from: US rules expect the number you show to be one people can call back.
+- **Registrations** sends STIR/SHAKEN, Voice Integrity and caller ID name to Twilio, and shows their status. The Business Profile and Branded Calling have to be set up on Twilio's site.
+- Reminder calls to your own mobile always come from the main number, `TWILIO_NUMBER`.
+
 ## Mobile calls
 On the dashboard, enter a mobile number on the **Mobile** tab. That phone gets one call, and whoever answers presses 1 to agree. After that, if the computer is not connected when a session starts, the dialer calls the phone instead: press 1 and leads start ringing on the same call.
 
