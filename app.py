@@ -962,7 +962,7 @@ def google(method, url, token=None, **k):
     err = body.get("error")
     if err == "invalid_grant":
         set_kv("gs_refresh", "")
-        raise SheetError("Google ended the connection. Click Connect Google Sheets again.")
+        raise SheetError("Google ended the connection. Click Reconnect in Reports, under Google Sheet.")
     e = SheetError("Google said: " + (err.get("message", "") if isinstance(err, dict) else f"{err} {body.get('error_description', '')}").strip())
     e.status = r.status_code
     raise e
@@ -1137,9 +1137,9 @@ def write_days(days):
     remember(info, tab, row, head)
     day_col = next((c for c, k in cols.items() if k == "date"), None)
     if day_col is None:
-        raise SheetError("RingAt cannot find the date column in your sheet. " + ("Set it under Columns in Reports." if picked else "Name one heading Date, then click Send now."))
+        raise SheetError("RingAt cannot find the date column in your sheet. " + ("Set it under Columns, on the Google Sheet tab in Reports." if picked else "Name one heading Date, then click Send now."))
     if len(cols) < 2:
-        raise SheetError("None of the headings in your sheet match a RingAt number yet. Set them under Columns in Reports.")
+        raise SheetError("None of the headings in your sheet match a RingAt number yet. Set them under Columns, on the Google Sheet tab in Reports.")
     today, rows, filled = max(days), {}, 0
     for i, v in enumerate(read_cells(sid, f"{name}{letters(day_col)}:{letters(day_col)}", token)):
         if i > row and v and v[0] != "":
@@ -1288,7 +1288,7 @@ def google_back():
     state, done = get_kv("gs_state"), lambda ok, text, title=None: render_template("gdone.html", ok=ok, text=text, title=title)
     set_kv("gs_state", "")
     if not state or not hmac.compare_digest(state.encode(), request.args.get("state", "").encode()):
-        return done(False, "This sign-in has expired. Go back to RingAt and click Connect Google Sheets again.")
+        return done(False, "This sign-in has expired. Go back to RingAt and try again.")
     if not request.args.get("code"):
         return done(False, "Google was not connected, because permission was not given.")
     try:
@@ -1330,7 +1330,7 @@ def choose_sheet(t, sid, done):
             set_kv("gs_last", today.isoformat() if clock_ >= sheet_time() else ""); set_kv("gs_ok", "")
         set_kv("gs_picked", "1")
     names = ", ".join(got)
-    return done(True, (f"RingAt will fill in: {names}. " if got else "None of the headings match a RingAt number yet. ") + "Nothing has been written yet. Go back to Reports to check the columns.",
+    return done(True, (f"RingAt will fill in: {names}. " if got else "None of the headings match a RingAt number yet. ") + "Nothing has been written yet. Go back to RingAt to check the columns.",
                 "Your sheet is connected")
 
 

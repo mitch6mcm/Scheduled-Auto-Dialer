@@ -322,6 +322,8 @@ const rep = { view: 'day', back: 0 };
 let repAsked = 0;
 async function loadReport() {
   for (const b of document.querySelectorAll('[data-period]')) b.setAttribute('aria-pressed', b.dataset.period === rep.view);
+  const sheet = rep.view === 'sheet'; $('report').hidden = sheet; $('gsbox').hidden = !sheet;
+  if (sheet) return;
   const mine = ++repAsked;
   try {
     const r = await fetch('/report?' + new URLSearchParams(rep)); if (!r.ok) throw Error();

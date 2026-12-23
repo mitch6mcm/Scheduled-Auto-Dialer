@@ -47,7 +47,7 @@ On the **Settings** tab, turn results on or off and add up to 12 of your own. Do
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
 ### Google Sheet
-Under **Reports**, **Connect Google Sheets** makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
+Under **Reports > Google Sheet**, **Make a new sheet** makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
 
 RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
 
