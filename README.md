@@ -46,6 +46,14 @@ On the **Settings** tab, turn results on or off and add up to 12 of your own. Do
 
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
+### Music
+Under **Settings > Music**, **Connect Spotify** pauses your music when a lead picks up and starts it again when the call ends. It needs Spotify Premium. The owner of RingAt registers it once:
+
+1. Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) with **Web API** ticked and the redirect URI `PUBLIC_URL/spotify/callback`.
+2. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` on the server.
+
+Spotify limits new apps to 5 people and non-commercial use, so this is not something to sell without their approval.
+
 ### Google Sheet
 Under **Reports > Google Sheet**, **Connect Google Sheets**, then **Make a new sheet**, makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
 

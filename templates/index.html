@@ -61,6 +61,8 @@
 <div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices. Your choices are remembered on this computer.</p></div></section>
 <p class="tip">You can use the other sections without disconnecting. Closing this tab disconnects. It reconnects by itself when you open the page again in this browser. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></div>
 {% endif %}
+<h2 class="part">Music</h2>
+<div id="musicbox"></div>
 <h2 class="part">Dispositions</h2>
 <section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
 ('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
@@ -93,4 +95,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=28"></script></html>
+</main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=29"></script></html>

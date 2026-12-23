@@ -641,6 +641,7 @@ def after():
         s = session_arg()
         c = finish_call(request.args.get("c", 0), request.form.get("DialCallStatus", ""),
                         form_int("DialCallDuration"), request.form.get("DialBridged") == "true")
+    music_soon()
     if not s:
         return bye()
     r = VoiceResponse()
@@ -711,6 +712,7 @@ def hook_lead():
             q("update calls set answered=1 where id=?", cid)
         elif st in ("completed", "busy", "no-answer", "failed", "canceled"):
             finish_call(cid, st, form_int("CallDuration"))
+    music_soon()
     return "", 204
 
 
@@ -799,6 +801,8 @@ def run_scheduler():
                 reconcile()
             if n % 720 == 1 and client:       # hourly: notice numbers added or released on Twilio's site
                 sync_numbers()
+            if get_kv("sp_paused"):           # a lost notice must not leave the music off
+                music_soon()
             if n % 6 == 0 and sheet_due():
                 threading.Thread(target=daily_sheet, daemon=True).start()     # Google can be slow: never hold up dialing
         except Exception:
@@ -1394,6 +1398,175 @@ def google_action(action):
             for k in ("gs_picked", "gs_map", "gs_seen", "gs_tab", "gs_url"):
                 set_kv(k, "")
         return back("Google Sheets is disconnected. Your sheet is still in your Drive.")
+    abort(404)
+
+
+# ---------- Spotify: quiet while you talk ----------
+SPOTIFY_ID, SPOTIFY_SECRET = E("SPOTIFY_CLIENT_ID", "").strip(), E("SPOTIFY_CLIENT_SECRET", "").strip()
+SPOTIFY_SCOPE = "user-read-playback-state user-modify-playback-state"
+music_lock = threading.Lock()
+spotify_pass = {"token": "", "until": 0.0}
+
+
+class MusicError(Exception):
+    status = 0
+
+
+def spotify_token(**form):
+    """Trade a code or the saved key for a pass that lasts an hour."""
+    try:
+        r = requests.post("https://accounts.spotify.com/api/token", auth=(SPOTIFY_ID, SPOTIFY_SECRET), data=form, timeout=8)
+        t = r.json()
+    except (requests.RequestException, ValueError):
+        raise MusicError("Spotify did not answer.")
+    if not r.ok:
+        if t.get("error") == "invalid_grant" and form["grant_type"] == "refresh_token":
+            set_kv("sp_refresh", "")
+            raise MusicError("Spotify ended the connection. Click Connect Spotify again.")
+        raise MusicError(f"Spotify said: {t.get('error_description') or t.get('error')}")
+    spotify_pass.update(token=t["access_token"], until=time.time() + t.get("expires_in", 3600) - 60)
+    if t.get("refresh_token"):
+        set_kv("sp_refresh", t["refresh_token"])
+
+
+def spotify(method, path):
+    """Returns the answer, or None when Spotify has nothing to say (nothing is open)."""
+    if time.time() > spotify_pass["until"]:
+        spotify_token(grant_type="refresh_token", refresh_token=get_kv("sp_refresh"))
+    try:
+        r = requests.request(method, "https://api.spotify.com/v1/me/player" + path, timeout=8, headers={"Authorization": f"Bearer {spotify_pass['token']}"})
+    except requests.RequestException:
+        raise MusicError("Spotify did not answer.")
+    try:
+        body = r.json() if r.content else None
+    except ValueError:
+        body = None
+    if r.ok:
+        return body if isinstance(body, dict) else None
+    if r.status_code == 401:
+        spotify_pass["until"] = 0.0
+    err = (body or {}).get("error") if isinstance(body, dict) else None
+    err = err if isinstance(err, dict) else {"message": r.text[:120]}
+    e = MusicError("Pausing Spotify needs Spotify Premium." if err.get("reason") == "PREMIUM_REQUIRED" else f"Spotify said: {err.get('message') or r.status_code}")
+    e.status = r.status_code
+    raise e
+
+
+def talking():
+    """The call you are on right now, if any."""
+    c = one("""select c.id from calls c join sessions s on s.id=c.session_id
+               where c.answered=1 and c.ended=0 and s.status in ('active','calling_you') order by c.id desc limit 1""")
+    return str(c["id"]) if c else ""
+
+
+def pause_music():
+    """True if music was playing and is now paused."""
+    p = spotify("GET", "")
+    if not p or not p.get("is_playing"):
+        return False
+    spotify("PUT", "/pause")
+    set_kv("sp_paused", json.dumps([(p.get("device") or {}).get("id") or "", time.time()]))
+    return True
+
+
+def play_music():
+    """Only ever restarts music that RingAt paused, on the device it was playing on."""
+    device, since = json.loads(get_kv("sp_paused"))
+    try:
+        spotify("PUT", "/play" + (f"?device_id={quote(device, safe='')}" if device else ""))
+    except MusicError as e:
+        if e.status not in (403, 404) and time.time() - since < 7200:       # try again in a few seconds
+            raise
+        if e.status == 404:
+            set_kv("sp_error", "Spotify was closed during the call, so the music could not start again.")
+    set_kv("sp_paused", "")
+
+
+def sync_music():
+    """Match the music to the call. Works from what is true now, so late or repeated notices do no harm."""
+    with music_lock:
+        try:
+            for _ in range(4):
+                call = talking()
+                if call and call != get_kv("sp_call"):
+                    set_kv("sp_call", call)               # once per call: if you press play during it, that stays
+                    if not get_kv("sp_paused") and pause_music():
+                        set_kv("sp_error", "")
+                elif not call and get_kv("sp_paused"):
+                    play_music()
+                else:
+                    return
+        except MusicError as e:
+            set_kv("sp_error", str(e))
+        except Exception:
+            log.exception("music")
+
+
+def music_soon():
+    """In the background: Spotify must never slow down a call."""
+    if SPOTIFY_ID and get_kv("sp_refresh") and (get_kv("sp_paused") or get_kv("sp_off") != "1"):
+        threading.Thread(target=sync_music, daemon=True).start()
+
+
+@app.get("/spotify/status")
+def spotify_status():
+    return render_template("spotify.html", ready=bool(SPOTIFY_ID and SPOTIFY_SECRET), on=bool(get_kv("sp_refresh")), pausing=get_kv("sp_off") != "1", error=get_kv("sp_error"))
+
+
+@app.get("/spotify/connect")
+def spotify_connect():
+    if not (SPOTIFY_ID and SPOTIFY_SECRET):
+        return back("Spotify is not set up on the server yet.")
+    state = os.urandom(16).hex()
+    set_kv("sp_state", state)
+    return redirect("https://accounts.spotify.com/authorize?" + urlencode(dict(client_id=SPOTIFY_ID, response_type="code", redirect_uri=f"{PUBLIC_URL}/spotify/callback", scope=SPOTIFY_SCOPE, state=state)))
+
+
+@app.get("/spotify/callback")
+def spotify_back():
+    state, done = get_kv("sp_state"), lambda ok, text: render_template("gdone.html", ok=ok, text=text, title="Spotify is connected" if ok else "Spotify is not connected")
+    set_kv("sp_state", "")
+    if not state or not hmac.compare_digest(state.encode(), request.args.get("state", "").encode()):
+        return done(False, "This sign-in has expired. Go back to RingAt and try again.")
+    if not request.args.get("code"):
+        return done(False, "Nothing changed, because permission was not given.")
+    try:
+        spotify_token(grant_type="authorization_code", code=request.args["code"], redirect_uri=f"{PUBLIC_URL}/spotify/callback")
+        spotify("GET", "")                    # finds out now if this account may not use it
+    except MusicError as e:
+        set_kv("sp_refresh", "")
+        return done(False, str(e))
+    set_kv("sp_error", ""); set_kv("sp_paused", ""); set_kv("sp_off", "")
+    return done(True, "Your music will pause when a lead picks up and start again when the call ends.")
+
+
+@app.post("/spotify/<action>")
+def spotify_action(action):
+    if action == "toggle":
+        set_kv("sp_off", "" if get_kv("sp_off") == "1" else "1")
+        music_soon()
+        return back("Saved.")
+    if action == "disconnect":
+        for k in ("sp_refresh", "sp_error", "sp_paused"):
+            set_kv(k, "")
+        spotify_pass.update(token="", until=0.0)
+        return back("Spotify is disconnected.")
+    if action == "test":
+        if not get_kv("sp_refresh"):
+            return back("Connect Spotify first.")
+        if talking():
+            return back("You are on a call. Try this afterwards.")
+        with music_lock:
+            try:
+                if not pause_music():
+                    return back("Nothing is playing on Spotify. Start a song, then test again.")
+                time.sleep(3)
+                play_music()
+                set_kv("sp_error", "")
+            except MusicError as e:
+                set_kv("sp_error", str(e))
+                return back(str(e))
+        return back("It works. Your music paused for 3 seconds and started again.")
     abort(404)
 
 

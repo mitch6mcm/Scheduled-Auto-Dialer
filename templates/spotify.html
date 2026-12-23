@@ -1,0 +1,8 @@
+<section>{% if on %}<div class="row between"><h2 id="spl">Pause Spotify during calls</h2><form method="post" action="/spotify/toggle"><button role="switch" aria-labelledby="spl" aria-checked="{{ 'true' if pausing else 'false' }}" class="switch"><span></span>{{ 'On' if pausing else 'Off' }}</button></form></div>
+<p>Play music on Spotify anywhere: another tab, the app or your phone. It pauses when a lead picks up and starts again when the call ends.</p>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="row"><form method="post" action="/spotify/test"><button>Test it</button></form><form method="post" action="/spotify/disconnect"><button class="stop">Disconnect</button></form></div>
+<p>Use headphones, so your microphone does not pick up the music.</p>
+{% else %}<h2>Spotify</h2><p>Listen to your own music while it dials. It pauses when a lead picks up and starts again when the call ends. Needs Spotify Premium.</p>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+{% if ready %}<a class="btn solid" href="/spotify/connect" target="_blank">Connect Spotify</a>{% else %}<button class="go" disabled>Connect Spotify</button><p>Not available yet. Coming soon.</p>{% endif %}{% endif %}</section>
