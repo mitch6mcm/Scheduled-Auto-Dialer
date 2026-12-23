@@ -23,7 +23,7 @@ Leave the dialer page open on your computer. At the time you set, it connects by
 4. Open the web address Render gives you. Leave the username blank or type anything, and enter your dashboard password.
 
 ## Every day you call
-1. Before your start time, open the dashboard, go to the **Audio** tab, and click **Connect audio**. Allow the microphone the first time. After that it connects by itself whenever you open the page in that browser, though the browser may ask for one click so it can play sound. Use **Disconnect** if you will be away from the computer. You can move between the audio and dialer screens without disconnecting, but closing the tab disconnects.
+1. Before your start time, open the dashboard, go to the **Settings** tab, and click **Connect audio**. Allow the microphone the first time. After that it connects by itself whenever you open the page in that browser, though the browser may ask for one click so it can play sound. Use **Disconnect** if you will be away from the computer. You can move between sections without disconnecting, but closing the tab disconnects.
 2. Leave that window open and visible, with the computer plugged in and set not to sleep.
 3. Pick your **Microphone** (what they hear) and **Speaker** (what you hear), and use **Play test sound** to check. Your choices are remembered.
 4. Be at your desk at the start time. Your microphone is live as soon as a prospect answers.

@@ -1,5 +1,4 @@
-{% if not s %}<h2>Waiting for the next session</h2><p>It will connect and start dialing by itself.</p>{% if last %}<p>Last session: {{ last.message or last.status }}</p>{% endif %}
-{% else %}
+{% if s %}
 {% if s.status != 'active' %}<h2>Connecting</h2><p>{{ s.message }}</p>
 {% elif wait %}<h2>First lead in {{ wait }} seconds</h2><p>You are connected. Get ready to talk.</p>
 {% elif s.paused and (not c or c.ended) and not need %}<h2>Paused</h2>

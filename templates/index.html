@@ -1,17 +1,10 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RingAt</title><link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="calls">Calls</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a>{% if computer %}<a href="#mobile" data-tab="mobile">Mobile</a>{% endif %}{% if computer %}<a href="#headset" data-tab="headset">Audio<span id="dot"></span><span id="dott" class="sr">not connected</span></a>{% endif %}<a href="#settings" data-tab="settings">Settings</a></nav></header>
-{% if computer %}<main id="headset" hidden><h1>Audio</h1>
-<section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Connect once so you can hear and talk. After that, leave this page open and sessions start by themselves. {{ 'If it is not connected, your mobile phone gets called.' if acct.on and acct.ok else 'No leads are called without it.' }}</p></div><button id="go" class="go">Connect audio</button><button id="off" type="button" hidden>Disconnect</button></section>
-<section><label for="mic">Microphone: what they hear</label><select id="mic"><option value="default">System default</option></select>
-<div class="row"><button type="button" id="mtest">Test microphone</button><meter id="level" min="0" max="1" value="0" aria-label="Microphone level"></meter></div><p id="mmsg" role="status">Records you for 4 seconds, then plays it back.</p>
-<label for="spk">Speaker: what you hear</label><select id="spk"><option value="default">System default</option></select>
-<div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices. Your choices are remembered on this computer.</p></div></section>
-<section id="state"><h2>Waiting for the next session</h2></section>
-<p>You can use the other tabs without disconnecting. Closing this tab disconnects. It reconnects by itself when you open the page again in this browser. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></main>{% endif %}
+{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="calls">Calls</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a>{% if computer %}<a href="#mobile" data-tab="mobile">Mobile</a>{% endif %}<a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dot"></span><span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
 <main id="dash"><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
 <div data-view="calls"><h1>Calls</h1>
+{% if computer %}<section id="state" hidden></section>{% endif %}
 <div id="live">{% include 'live.html' %}</div>
 <section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
 ('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
@@ -47,6 +40,14 @@
 <form method="post" action="/accountability" class="row"><label for="ap">Mobile number</label><input id="ap" name="phone" type="tel" value="{{ acct.phone[2:] }}" placeholder="(212) 555-0123" required class="tel"><button>{{ 'Change number' if acct.ok else 'Save and confirm' }}</button></form>
 <p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} A session cannot be cancelled from the phone, only with Stop on the Calls tab. No reminder calls between 9 PM and 7:50 AM.</p></section></div>{% endif %}
 <div data-view="settings" hidden><h1>Settings</h1>
+{% if computer %}<div id="audio"><h2 class="part">Audio</h2>
+<section id="conn" class="status warn"><div><h2 id="ct">Not connected</h2><p id="cp">Connect once so you can hear and talk. After that, leave this page open and sessions start by themselves. If it is not connected, RingAt calls your phone when Mobile is on. Otherwise no leads are called.</p></div><button id="go" class="go">Connect audio</button><button id="off" type="button" hidden>Disconnect</button></section>
+<section><label for="mic">Microphone: what they hear</label><select id="mic"><option value="default">System default</option></select>
+<div class="row"><button type="button" id="mtest">Test microphone</button><meter id="level" min="0" max="1" value="0" aria-label="Microphone level"></meter></div><p id="mmsg" role="status">Records you for 4 seconds, then plays it back.</p>
+<label for="spk">Speaker: what you hear</label><select id="spk"><option value="default">System default</option></select>
+<div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices. Your choices are remembered on this computer.</p></div></section>
+<p class="tip">You can use the other sections without disconnecting. Closing this tab disconnects. It reconnects by itself when you open the page again in this browser. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></div>
+<h2 class="part">Calls and time</h2>{% endif %}
 <form method="post" action="/settings" class="set">
 <section><h2>Calling hours</h2><p>In each lead's own time zone. Federal rules allow 8 AM to 9 PM, and some states allow less.</p>
 <div class="fields"><div><label for="s1">Start calling</label><select id="s1" name="hour_start">{% for h, t in hour_names[:-1] %}<option value="{{ h }}" {{ 'selected' if h == set.hour_start }}>{{ t }}</option>{% endfor %}</select></div>
@@ -59,4 +60,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=15"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=16"></script></html>

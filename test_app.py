@@ -246,7 +246,7 @@ def test_manual_waits_for_result_on_computer(fresh, computer):
     c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="LEAD1", CallStatus="in-progress")
     after(s, DialCallStatus="completed", DialCallDuration="40")
     for _ in range(3): x = nxt(s); assert "<Pause" in x and "Dial" not in x
-    t = web.get("/headset/state?ready=1", **AUTH).text; assert "Mark this call" in t and "Not interested" in t and "Manual mode" in t
+    assert web.get("/headset/state").status_code == 401; t = web.get("/headset/state?ready=1", **AUTH).text; assert "Mark this call" in t and "Not interested" in t and "Manual mode" in t
     web.post(f"/calls/{c}/result", data={"result": "not interested"}, **AUTH); assert "+12125550112" in nxt(s)
     assert a.one("select status from leads where phone='+12125550111'")["status"] == "done"
     c = last()["id"]; web.post(f"/calls/{c}/result", data={"result": "call back"}, **AUTH)       # marked while still talking

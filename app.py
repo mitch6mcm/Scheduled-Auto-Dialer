@@ -920,7 +920,7 @@ def api_key():
 
 @app.get("/headset")
 def headset():
-    return redirect("/#headset")      # both screens live on one page, so switching never drops the call
+    return redirect("/#settings")
 
 
 @app.get("/headset/token")

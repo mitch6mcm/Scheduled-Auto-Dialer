@@ -1,18 +1,16 @@
-// The dialer and headset screens share one page, so moving between them never drops the call.
-const $ = i => document.getElementById(i), hasHeadset = !!$('headset');
+// Everything is on one page, so moving between sections never drops the call.
+const $ = i => document.getElementById(i), hasHeadset = !!$('audio');
 let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls', accountability: 'mobile' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
-  const tab = want === 'headset' && hasHeadset ? want : views.some(v => v.dataset.view === want) ? want : 'calls';
-  if (hasHeadset) $('headset').hidden = tab !== 'headset';
-  $('dash').hidden = tab === 'headset';
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'calls', accountability: 'mobile', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
+  const tab = views.some(v => v.dataset.view === want) ? want : 'calls';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === tab) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'headset') refreshState(); else if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else refreshLive();
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') loadReport(); else if (tab === 'calls') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -20,10 +18,10 @@ addEventListener('hashchange', () => {
 });
 
 // ----- headset -----
-function banner() {   // the dot beside Audio in the sidebar
+function banner() {   // the dot beside Settings in the sidebar
   if (!hasHeadset) return;
   const t = ready ? 'connected' : needClick ? 'needs one click' : connecting ? 'connecting' : 'not connected';
-  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = t; $('dot').title = 'Audio ' + t;
+  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = 'audio ' + t; $('dot').title = 'Audio ' + t;
 }
 const saved = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
 // Browsers can block sound on a page nobody has clicked yet. Never report ready until calls can really be heard.
@@ -166,7 +164,7 @@ async function connect() {
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
         call = c;
-        c.on('accept', () => { show(true, 'On a session'); location.hash = 'headset'; });
+        c.on('accept', () => { show(true, 'On a session'); location.hash = 'calls'; });
         for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { call = null; idle(); } });
         c.accept();
       });
@@ -182,7 +180,7 @@ async function connect() {
 async function refreshState() {
   try {
     const r = await fetch('/headset/state?ready=' + (ready ? 1 : 0));
-    if (r.ok) { const h = await r.text(); if (h !== lastState) $('state').innerHTML = lastState = h; }
+    if (r.ok) { const h = await r.text(); if (h !== lastState) { $('state').innerHTML = lastState = h; $('state').hidden = !h.trim(); } }
   } catch (e) {}
 }
 if (hasHeadset) {
@@ -197,7 +195,7 @@ if (hasHeadset) {
   setInterval(async () => {
     if (wanted && !ready && device.state === 'unregistered') try { device.updateToken(await token()); await device.register(); } catch (e) {}
   }, 10000);
-  setInterval(() => { if (ready || !$('headset').hidden) refreshState(); }, 1000);
+  setInterval(() => { if (ready || !document.querySelector('[data-view=calls]').hidden) refreshState(); }, 1000);
   $('state').addEventListener('click', async e => {
     const b = e.target.closest('[data-post]'); if (!b) return;
     b.disabled = true;
@@ -258,7 +256,7 @@ setInterval(() => { if (!document.hidden && location.hash === '#reports') loadRe
 
 // ----- dialer -----
 async function refreshLive() {
-  if (document.hidden || $('dash').hidden) return;
+  if (document.hidden || document.querySelector('[data-view=calls]').hidden) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
@@ -275,7 +273,8 @@ $('dash').addEventListener('submit', async e => {
     const r = await fetch(f.action, { method: 'POST', body: new FormData(f) });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    $('dash').innerHTML = d.innerHTML; banner(); screen(); scrollTo(0, 0);
+    const keep = ['audio', 'state'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); scrollTo(0, 0);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });
 banner(); screen();
