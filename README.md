@@ -49,7 +49,14 @@ In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answ
 ### Google Sheet
 Under **Reports**, **Connect Google Sheets** makes one sheet in your Google Drive and fills in one row per day at the time you choose. RingAt can only open the sheet it made. You can move columns, add your own and rename the file. Keep the headings in row 1, because RingAt finds its columns by name.
 
-RingAt has to be registered with Google once. The steps are shown under **Reports** until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set on the server.
+RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
+
+1. Create a project called RingAt in [Google Cloud](https://console.cloud.google.com/projectcreate).
+2. Search for **Google Sheets API** and click **Enable**.
+3. Open **Google Auth Platform**, enter the app name and your email, and choose **External**.
+4. Under **Audience**, click **Publish app**. Otherwise connections stop after 7 days.
+5. Under **Clients**, create a **Web application** client with the redirect URI `PUBLIC_URL/google/callback`.
+6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the server.
 
 ## Contacts
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.

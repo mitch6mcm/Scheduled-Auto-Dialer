@@ -691,5 +691,5 @@ def test_sheet_problems(gs):
     assert web.get("/google/connect").status_code == 401 and "Saved" in post("/google/time", at="18:30") and a.sheet_time() == "18:30" and "Not saved" in post("/google/time", at="x")
 
 def test_sheet_not_set_up_yet():
-    x = web.get("/google/status", **AUTH).text; assert "https://d.example.com/google/callback" in x and "Publish app" in x and 'href="/google/connect"' not in x and not a.sheet_due()
+    x = web.get("/google/status", **AUTH).text; assert "disabled>Connect Google Sheets" in x and "Coming soon" in x and "client" not in x and 'href="/google/connect"' not in x and not a.sheet_due()
     assert [a.letters(n) for n in (0, 25, 26, 701, 702)] == ["A", "Z", "AA", "ZZ", "AAA"]

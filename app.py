@@ -1122,7 +1122,7 @@ def google_callback():
 def google_status():
     h, m = map(int, sheet_time().split(":"))
     return render_template("gsheet.html", ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
-                           error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0), callback=google_callback())
+                           error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0))
 
 
 @app.get("/google/connect")
