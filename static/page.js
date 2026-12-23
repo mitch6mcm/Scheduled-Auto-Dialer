@@ -178,10 +178,38 @@ async function connect() {
       : e.name === 'NotFoundError' ? 'No microphone found. Plug one in and try again.' : e.message);
   }
 }
+// ----- notes: saved by themselves a moment after typing stops -----
+const plain = h => h.replace(/<textarea[\s\S]*?<\/textarea>/g, '');
+const waiting = new Map();
+async function sendNote(el) {
+  const w = waiting.get(el); if (!w) return;
+  clearTimeout(w); waiting.delete(el);
+  const msg = el.nextElementSibling, text = el.value;
+  try {
+    const r = await fetch(el.dataset.note, { method: 'POST', body: new URLSearchParams({ note: text }), keepalive: true });
+    if (!r.ok) throw Error();
+    if (msg && !waiting.has(el)) msg.textContent = 'Saved.';
+  } catch (e) { if (msg) msg.textContent = 'Not saved. Trying again.'; if (!waiting.has(el)) waiting.set(el, setTimeout(() => sendNote(el), 3000)); }
+}
+document.addEventListener('input', e => {
+  const el = e.target; if (!el.dataset?.note) return;
+  clearTimeout(waiting.get(el)); waiting.set(el, setTimeout(() => sendNote(el), 700));
+  if (el.nextElementSibling) el.nextElementSibling.textContent = 'Saving.';
+});
+document.addEventListener('focusout', e => { if (e.target.dataset?.note) sendNote(e.target); });
+addEventListener('pagehide', () => [...waiting.keys()].forEach(sendNote));
+
 async function refreshState() {
   try {
     const r = await fetch('/headset/state?ready=' + (ready ? 1 : 0));
-    if (r.ok) { const h = await r.text(); if (h !== lastState) { $('state').innerHTML = lastState = h; $('state').hidden = !h.trim(); } }
+    if (r.ok) { const h = await r.text(); if (plain(h) !== lastState) {
+      // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
+      const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;
+      if (old) sendNote(old);
+      $('state').innerHTML = h; lastState = plain(h); $('state').hidden = !h.trim();
+      const now = $('state').querySelector('[data-note]');
+      if (old && now && now.dataset.note === old.dataset.note) { now.value = old.value; if (typing) { now.focus({ preventScroll: true }); now.setSelectionRange(...at); } }
+    } }
   } catch (e) {}
 }
 if (hasHeadset) {

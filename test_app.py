@@ -589,3 +589,15 @@ def test_contact_profile(tel):
     assert "<b>1</b> Conversation" in x and "From (305) 555-0101" in x and "not counted" in x and x.index("They called you") < x.index("<b>Conversation</b>") < x.index("<b>Voicemail</b>") < x.index("<b>Interested</b>")
     a.q("delete from list_files"); assert "Met at expo" not in get(lead).text and "Acme" in get(lead).text                       # older list without its file
     web.post("/dnc", data={"phone": "+12125550111"}, **AUTH); assert "Asked not to be called" in get(lead).text and get(99999).status_code == 404 and web.get(f"/contacts/{lead}").status_code == 401
+
+def test_notes(fresh, computer):
+    note = lambda kind, i, t: web.post(f"/notes/{kind}/{i}", data={"note": t}, **AUTH).status_code
+    a.q("delete from contact_notes"); upload(); s = begin(); nxt(s); c = last()["id"]; lead = last()["lead_id"]; get = lambda: web.get(f"/contacts/{lead}", **AUTH).text
+    assert note("contact", lead, "Call after <New Year>\r\nHas a dog") == 204 and note("call", c, "=Wants a quote") == 204 and note("call", 9999, "x") == 404 and note("calls; drop", c, "x") == 404
+    x = get(); assert "Call after &lt;New Year&gt;\nHas a dog</textarea>" in x and "=Wants a quote</textarea>" in x
+    t = web.get("/headset/state", **AUTH).text; assert 'class="about">Call after &lt;New Year' in t and "=Wants a quote</textarea>" in t
+    after(s, DialCallStatus="completed", DialCallDuration="20"); assert last()["note"] == "=Wants a quote" and "'=Wants a quote" in web.get("/log.csv", **AUTH).text
+    other = upload("phone\n2125550111\n"); i = a.one("select id from leads where list_id=?", other)["id"]; assert "Has a dog" in web.get(f"/contacts/{i}", **AUTH).text      # follows the phone number
+    note("contact", lead, "  "); assert not a.q("select * from contact_notes") and note("contact", lead, "z" * 9000) == 204 and len(a.contact_note("+12125550111")) == 5000
+    a.q("insert into callbacks(phone,to_phone,at) values('+12125550111','+12125550100',?)", time.time()); b = a.one("select max(id) i from callbacks")["i"]; note("callback", b, "Rang me"); assert "Rang me" in get(); a.q("delete from callbacks"); a.q("delete from contact_notes")
+    assert web.post(f"/notes/call/{c}", data={"note": "x"}).status_code == 401

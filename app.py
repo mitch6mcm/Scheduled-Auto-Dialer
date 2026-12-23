@@ -101,6 +101,7 @@ create table if not exists sessions(id integer primary key, list_id int, status 
 create table if not exists calls(id integer primary key, session_id int, lead_id int, phone text, sid text default '',
   answered int default 0, amd text default '', ended int default 0, outcome text default 'dialing', duration int default 0, at real);
 create table if not exists kv(k text primary key, v text);
+create table if not exists contact_notes(phone text primary key, note text, at real);
 create table if not exists list_files(list_id integer primary key, name text, data blob);
 create table if not exists numbers(phone text primary key, sid text, callback int default 0);
 create table if not exists pools(id integer primary key, name text, match_area int default 0);
@@ -140,7 +141,8 @@ def init_db():
     for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0"),
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
                              ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
-                             ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''")):
+                             ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''"),
+                             ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -1004,10 +1006,37 @@ def profile(i):
     events = sorted([dict(c) | {"kind": "call"} for c in calls] + [dict(b) | {"kind": "back"} for b in back_], key=lambda e: -e["at"])
     camps = q("""select coalesce(nullif(name,''), (select name from lists where id=list_id)) name from schedules
                  where (picked=0 and list_id=?) or (picked=1 and id in (select campaign_id from campaign_leads where lead_id=?)) order by name""", l["list_id"], i)
-    return render_template("profile.html", l=l, details=file_details(l), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
+    return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=file_details(l), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
         talk=sum(c["duration"] for c in placed if c["outcome"] != "voicemail"), long=sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in placed),
         first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps],
         blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))
+
+
+def contact_note(phone):
+    row = one("select note from contact_notes where phone=?", phone)
+    return row["note"] if row else ""
+
+
+@app.post("/notes/<kind>/<int:i>")
+def save_note(kind, i):
+    """kind: contact (kept with the phone number, so every list shares it), call, or callback."""
+    text = request.form.get("note", "").replace("\r\n", "\n").strip()[:5000]
+    if kind == "contact":
+        l = one("select phone from leads where id=?", i)
+        if not l:
+            abort(404)
+        if text:
+            q("insert or replace into contact_notes values(?,?,?)", l["phone"], text, time.time())
+        else:
+            q("delete from contact_notes where phone=?", l["phone"])
+    elif kind in ("call", "callback"):
+        table = {"call": "calls", "callback": "callbacks"}[kind]
+        if not one(f"select 1 from {table} where id=?", i):
+            abort(404)
+        q(f"update {table} set note=? where id=?", text, i)
+    else:
+        abort(404)
+    return "", 204
 
 
 @app.template_filter("talktime")
@@ -1520,7 +1549,7 @@ def headset_state():
     c = one("""select c.*, d.name, d.company, d.state from calls c left join leads d on d.id=c.lead_id
                where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None
     wait = max(0, int(s["start_at"] - time.time())) if s else 0
-    return render_template("headset_state.html", s=s, c=c, wait=wait, need=unmarked(s, c), modes=MODES,
+    return render_template("headset_state.html", s=s, c=c, about=contact_note(c["phone"]) if c else "", wait=wait, need=unmarked(s, c), modes=MODES,
         results=(names := results()) + [x for x in ("busy", "no answer") if c and c["outcome"] == x and x not in names],
         last=None if s else one("select * from sessions order by id desc limit 1"))
 
@@ -1824,9 +1853,9 @@ def export():
     out = io.StringIO()
     w = csv.writer(out)
     safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in "=+-@" and v else v
-    w.writerow(["time", "name", "company", "phone", "result", "seconds"])
+    w.writerow(["time", "name", "company", "phone", "result", "seconds", "note"])
     for c in q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id"):
-        w.writerow([when(c["at"]), safe(c["name"]), safe(c["company"]), c["phone"][1:], c["outcome"], c["duration"]])
+        w.writerow([when(c["at"]), safe(c["name"]), safe(c["company"]), c["phone"][1:], c["outcome"], c["duration"], safe(c["note"])])
     return Response(out.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=call-log.csv"})
 
 
