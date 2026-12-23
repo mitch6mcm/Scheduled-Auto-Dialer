@@ -10,7 +10,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') fill('musicbox', '/spotify/status'); else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') fill('musicbox', '/music/status'); else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
@@ -361,7 +361,7 @@ $('dash').addEventListener('click', async e => {
 let gsDirty = false;
 addEventListener('input', e => { if (e.target.closest && e.target.closest('#gsbox')) gsDirty = true; });      // do not refresh over choices not saved yet
 addEventListener('submit', e => { if (e.target.closest('#gsbox')) gsDirty = false; });
-addEventListener('focus', () => { if (!$('musicbox').closest('[hidden]')) fill('musicbox', '/spotify/status'); });   // back from Spotify's sign-in tab
+addEventListener('focus', () => { if (!$('musicbox').closest('[hidden]')) fill('musicbox', '/music/status'); });   // back from Spotify's sign-in tab
 addEventListener('focus', () => { if (location.hash === '#reports' && !gsDirty) fill('gsbox', '/google/status'); });   // back from Google's sign-in tab
 setInterval(() => { if (!document.hidden && location.hash === '#reports') loadReport(); }, 5000);   // keeps up during a session
 

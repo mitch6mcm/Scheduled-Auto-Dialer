@@ -49,7 +49,7 @@ In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answ
 ### Music
 Under **Settings > Music**, **Connect Spotify** pauses your music when a lead picks up and starts it again when the call ends. It needs Spotify Premium. The owner of RingAt registers it once:
 
-1. Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) with **Web API** ticked and the redirect URI `PUBLIC_URL/spotify/callback`.
+1. Create an app in the [Spotify dashboard](https://developer.spotify.com/dashboard) with **Web API** ticked and the redirect URI `PUBLIC_URL/music/callback`.
 2. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` on the server.
 
 Spotify limits new apps to 5 people and non-commercial use, so this is not something to sell without their approval.

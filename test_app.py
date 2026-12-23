@@ -793,25 +793,25 @@ def test_music_problems(sp):
     s = begin(); nxt(s); lead("in-progress"); assert not sp.playing; sp.fail = {"/play": 500}; lead("completed"); assert a.get_kv("sp_paused") and "no" in a.get_kv("sp_error")
     sp.fail = {}; a.music_soon(); assert sp.playing and not a.get_kv("sp_paused")                       # tries again
     after(s, DialCallStatus="completed"); nxt(s); lead("in-progress"); tw(f"/hook/me?s={s['id']}", CallSid=s["my_sid"]); a.music_soon(); assert sp.playing      # your own line dropped
-    sp.fail = {"/pause": 403}; a.end_session(s["id"], "done", ""); assert "Spotify said" in post("/spotify/test")
+    sp.fail = {"/pause": 403}; a.end_session(s["id"], "done", ""); assert "Spotify said" in post("/music/test")
 
 def test_music_settings(sp):
-    s_ = web.get("/spotify/status", **AUTH).text; assert "Test it" in s_ and "Disconnect" in s_ and "It works" in post("/spotify/test") and sp.playing
-    sp.playing = False; assert "Nothing is playing" in post("/spotify/test"); sp.playing = True; post("/spotify/toggle"); s = begin(); nxt(s); lead("in-progress"); assert sp.playing
-    post("/spotify/toggle"); assert not sp.playing and "on a call" in post("/spotify/test"); post("/spotify/toggle"); lead("completed"); assert sp.playing                 # turned off mid-call: still starts again
-    post("/spotify/disconnect"); x = web.get("/spotify/status", **AUTH).text; assert 'href="/spotify/connect"' in x and web.get("/spotify/connect").status_code == 401
+    s_ = web.get("/music/status", **AUTH).text; assert "Test it" in s_ and "Disconnect" in s_ and "It works" in post("/music/test") and sp.playing
+    sp.playing = False; assert "Nothing is playing" in post("/music/test"); sp.playing = True; post("/music/toggle"); s = begin(); nxt(s); lead("in-progress"); assert sp.playing
+    post("/music/toggle"); assert not sp.playing and "on a call" in post("/music/test"); post("/music/toggle"); lead("completed"); assert sp.playing                 # turned off mid-call: still starts again
+    post("/music/disconnect"); x = web.get("/music/status", **AUTH).text; assert 'href="/music/connect"' in x and web.get("/music/connect").status_code == 401
 
 def test_music_connect(monkeypatch):
-    x = web.get("/spotify/status", **AUTH).text; assert "Coming soon" in x and "href" not in x
+    x = web.get("/music/status", **AUTH).text; assert "Coming soon" in x and "href" not in x
     monkeypatch.setattr(a, "SPOTIFY_ID", "i"); monkeypatch.setattr(a, "SPOTIFY_SECRET", "s"); calls = []
     class R:
         def __init__(self, code, body): self.status_code, self.ok, self.content, self.body, self.text = code, code < 300, b"x" if body else b"", body, ""
         def json(self): return self.body
     ans = {"token": R(200, {"access_token": "A", "refresh_token": "R1", "expires_in": 3600}), "player": R(204, None)}
     monkeypatch.setattr(a.requests, "post", lambda u, **k: calls.append(k) or ans["token"]); monkeypatch.setattr(a.requests, "request", lambda m, u, **k: calls.append(k) or ans["player"])
-    go_ = lambda: web.get("/spotify/connect", **AUTH).headers["Location"] and web.get("/spotify/callback", query_string={"state": a.get_kv("sp_state"), "code": "c"}, **AUTH).text
-    assert "Spotify is connected" in go_() and a.get_kv("sp_refresh") == "R1" and calls[0]["data"]["redirect_uri"] == "https://d.example.com/spotify/callback" and calls[1]["headers"]["Authorization"] == "Bearer A"
-    assert "expired" in web.get("/spotify/callback?state=x&code=c", **AUTH).text; ans["player"] = R(403, {"error": {"status": 403, "message": "x", "reason": "PREMIUM_REQUIRED"}}); assert "needs Spotify Premium" in go_() and not a.get_kv("sp_refresh")
+    go_ = lambda: web.get("/music/connect", **AUTH).headers["Location"] and web.get("/music/callback", query_string={"state": a.get_kv("sp_state"), "code": "c"}, **AUTH).text
+    assert "Spotify is connected" in go_() and a.get_kv("sp_refresh") == "R1" and calls[0]["data"]["redirect_uri"] == "https://d.example.com/music/callback" and calls[1]["headers"]["Authorization"] == "Bearer A"
+    assert "expired" in web.get("/music/callback?state=x&code=c", **AUTH).text; ans["player"] = R(403, {"error": {"status": 403, "message": "x", "reason": "PREMIUM_REQUIRED"}}); assert "needs Spotify Premium" in go_() and not a.get_kv("sp_refresh")
     ans["player"] = R(204, None); go_(); a.spotify_pass["until"] = 0; ans["token"] = R(400, {"error": "invalid_grant"})
     with pytest.raises(a.MusicError, match="Connect Spotify again"): a.spotify("GET", "")
     assert not a.get_kv("sp_refresh")

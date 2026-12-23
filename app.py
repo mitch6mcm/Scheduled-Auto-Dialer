@@ -1508,21 +1508,21 @@ def music_soon():
         threading.Thread(target=sync_music, daemon=True).start()
 
 
-@app.get("/spotify/status")
+@app.get("/music/status")
 def spotify_status():
     return render_template("spotify.html", ready=bool(SPOTIFY_ID and SPOTIFY_SECRET), on=bool(get_kv("sp_refresh")), pausing=get_kv("sp_off") != "1", error=get_kv("sp_error"))
 
 
-@app.get("/spotify/connect")
+@app.get("/music/connect")
 def spotify_connect():
     if not (SPOTIFY_ID and SPOTIFY_SECRET):
         return back("Spotify is not set up on the server yet.")
     state = os.urandom(16).hex()
     set_kv("sp_state", state)
-    return redirect("https://accounts.spotify.com/authorize?" + urlencode(dict(client_id=SPOTIFY_ID, response_type="code", redirect_uri=f"{PUBLIC_URL}/spotify/callback", scope=SPOTIFY_SCOPE, state=state)))
+    return redirect("https://accounts.spotify.com/authorize?" + urlencode(dict(client_id=SPOTIFY_ID, response_type="code", redirect_uri=f"{PUBLIC_URL}/music/callback", scope=SPOTIFY_SCOPE, state=state)))
 
 
-@app.get("/spotify/callback")
+@app.get("/music/callback")
 def spotify_back():
     state, done = get_kv("sp_state"), lambda ok, text: render_template("gdone.html", ok=ok, text=text, title="Spotify is connected" if ok else "Spotify is not connected")
     set_kv("sp_state", "")
@@ -1531,7 +1531,7 @@ def spotify_back():
     if not request.args.get("code"):
         return done(False, "Nothing changed, because permission was not given.")
     try:
-        spotify_token(grant_type="authorization_code", code=request.args["code"], redirect_uri=f"{PUBLIC_URL}/spotify/callback")
+        spotify_token(grant_type="authorization_code", code=request.args["code"], redirect_uri=f"{PUBLIC_URL}/music/callback")
         spotify("GET", "")                    # finds out now if this account may not use it
     except MusicError as e:
         set_kv("sp_refresh", "")
@@ -1540,7 +1540,7 @@ def spotify_back():
     return done(True, "Your music will pause when a lead picks up and start again when the call ends.")
 
 
-@app.post("/spotify/<action>")
+@app.post("/music/<action>")
 def spotify_action(action):
     if action == "toggle":
         set_kv("sp_off", "" if get_kv("sp_off") == "1" else "1")
