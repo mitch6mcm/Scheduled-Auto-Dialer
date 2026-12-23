@@ -3,3 +3,4 @@ twilio==9.14.1
 gunicorn==27.0.1
 tzdata==2026.6
 phonenumbers==9.0.46
+requests==2.34.2

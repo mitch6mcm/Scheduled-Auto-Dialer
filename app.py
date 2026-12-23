@@ -2,12 +2,13 @@
 one at a time, so a lead can only ever be ringing while you are on the line.
 Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
 import csv, functools, hmac, io, json, logging, os, re, smtplib, sqlite3, threading, time
-from datetime import datetime, timedelta
+from datetime import date as Date, datetime, timedelta
 from email.message import EmailMessage
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 import phonenumbers
+import requests
 from phonenumbers import geocoder
 from flask import Flask, Response, abort, flash, redirect, render_template, request
 from werkzeug.http import dump_options_header
@@ -798,6 +799,8 @@ def run_scheduler():
                 reconcile()
             if n % 720 == 1 and client:       # hourly: notice numbers added or released on Twilio's site
                 sync_numbers()
+            if n % 6 == 0 and sheet_due():
+                threading.Thread(target=daily_sheet, daemon=True).start()     # Google can be slow: never hold up dialing
         except Exception:
             log.exception("scheduler error")
         time.sleep(5)
@@ -935,6 +938,242 @@ def report():
     table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d]) for d in sorted(days, reverse=True)]
     return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks,
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
+
+
+# ---------- daily numbers in a Google Sheet ----------
+GOOGLE_ID, GOOGLE_SECRET = E("GOOGLE_CLIENT_ID", "").strip(), E("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/drive.file"      # only files RingAt makes, nothing else in the Drive
+SHEETS = "https://sheets.googleapis.com/v4/spreadsheets"
+sheet_lock = threading.Lock()
+
+
+class SheetError(Exception):
+    pass
+
+
+def google(method, url, token=None, **k):
+    try:
+        r = requests.request(method, url, timeout=15, headers={"Authorization": f"Bearer {token}"} if token else {}, **k)
+        body = r.json() if r.content else {}
+    except (requests.RequestException, ValueError):
+        raise SheetError("Google did not answer. RingAt will try again.")
+    if r.ok:
+        return body
+    err = body.get("error")
+    if err == "invalid_grant":
+        set_kv("gs_refresh", "")
+        raise SheetError("Google ended the connection. Click Connect Google Sheets again.")
+    e = SheetError("Google said: " + (err.get("message", "") if isinstance(err, dict) else f"{err} {body.get('error_description', '')}").strip())
+    e.status = r.status_code
+    raise e
+
+
+def google_token():
+    if not get_kv("gs_refresh"):
+        raise SheetError("Google Sheets is not connected.")
+    return google("POST", "https://oauth2.googleapis.com/token", data=dict(client_id=GOOGLE_ID, client_secret=GOOGLE_SECRET,
+                  refresh_token=get_kv("gs_refresh"), grant_type="refresh_token"))["access_token"]
+
+
+def day_numbers(days):
+    """[(heading, name)], {day: numbers} for the sheet. Same counting as Reports."""
+    tz, out, total = ZoneInfo(DEFAULT_TZ), {d: {"dials": 0, "talks": 0} for d in days}, {}
+    stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
+    for r in q("select at, outcome, duration from calls where outcome!='failed' and at>=? and at<?", stamp(min(days)), stamp(max(days) + timedelta(days=1))):
+        box = out.get(datetime.fromtimestamp(r["at"], tz).date())
+        if box is None:
+            continue
+        box["dials"] += 1
+        box["talks"] += r["duration"] >= CONVERSATION and r["outcome"] != "voicemail"
+        box["o:" + r["outcome"]] = box.get("o:" + r["outcome"], 0) + 1
+        total[r["outcome"]] = 1
+        box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
+    heads = [("Dials", "dials"), ("First dial", "first"), ("Last dial", "last"), ("Talked 1+ minutes", "talks")]
+    return heads + [(name, "o:" + k) for k, name in report_columns(total) if k != "dialing"], out
+
+
+def letters(n):
+    """Column number, from 0, as sheet letters."""
+    s = ""
+    while n >= 0:
+        s, n = chr(65 + n % 26) + s, n // 26 - 1
+    return s
+
+
+def write_days(days):
+    """One row per day. Finds columns by their heading and rows by their date, so the sheet can be rearranged and added to."""
+    token, sid = google_token(), get_kv("gs_sheet")
+    info = None
+    if sid:
+        try:
+            info = google("GET", f"{SHEETS}/{sid}?fields=spreadsheetUrl,sheets.properties", token)
+        except SheetError as e:
+            if getattr(e, "status", 0) not in (403, 404):
+                raise
+    if not info:                                # first time, or the sheet was deleted for good
+        info = google("POST", SHEETS, token, json={"properties": {"title": "RingAt daily numbers"},
+                      "sheets": [{"properties": {"title": "Daily", "gridProperties": {"frozenRowCount": 1}}}]})
+        sid = info["spreadsheetId"]
+        set_kv("gs_sheet", sid); set_kv("gs_tab", str(info["sheets"][0]["properties"]["sheetId"]))
+        days = sorted(set(days) | {datetime.fromtimestamp(r["at"], ZoneInfo(DEFAULT_TZ)).date() for r in q("select at from calls where outcome!='failed'")})
+    set_kv("gs_url", info["spreadsheetUrl"])
+    tabs = [s["properties"] for s in info["sheets"]]
+    tab = next((t for t in tabs if str(t["sheetId"]) == get_kv("gs_tab")), tabs[0])
+    name = "'" + tab["title"].replace("'", "''") + "'!"
+    read = lambda rng: google("GET", f"{SHEETS}/{sid}/values/{quote(name + rng, safe='')}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER", token).get("values", [])
+    head = [str(h).strip() for h in (read("1:1") or [[]])[0]]
+    wanted, numbers = day_numbers(days)
+    data = []
+    if not any(head):
+        head = ["Date"]
+        data.append({"range": f"{name}A1", "values": [["Date"]]})
+    where = {h.lower(): i for i, h in reversed(list(enumerate(head))) if h}
+    if "date" not in where:
+        raise SheetError("The Date heading is missing from row 1 of the sheet. Put it back, then click Send now.")
+    for h, _ in wanted:
+        if h.lower() not in where:
+            where[h.lower()] = len(head)
+            data.append({"range": f"{name}{letters(len(head))}1", "values": [[h]]})      # headings already there are left alone
+            head.append(h)
+    dates = read(f"{letters(where['date'])}:{letters(where['date'])}")
+    serial = lambda d: (d - Date(1899, 12, 30)).days
+    rows = {}
+    for i, v in enumerate(dates):
+        if v and v[0] != "":
+            rows.setdefault(int(v[0]) if isinstance(v[0], (int, float)) else str(v[0]).strip(), i + 1)
+    end = max(len(dates), 1)
+    for d in days:
+        n = numbers[d]
+        at = rows.get(serial(d)) or rows.get(d.isoformat())
+        if not at:
+            end += 1
+            at = end
+        cells = {where["date"]: d.isoformat()}
+        for h, key in wanted:
+            v = n.get(key)
+            cells[where[h.lower()]] = (timeofday(v) if v else "") if key in ("first", "last") else v or 0
+        run = []
+        for c in sorted(cells) + [None]:        # neighbouring cells go in one piece; columns of your own are never touched
+            if run and (c is None or c != run[-1] + 1):
+                data.append({"range": f"{name}{letters(run[0])}{at}", "values": [[cells[x] for x in run]]})
+                run = []
+            run.append(c)
+    grid, grow = tab.get("gridProperties", {}), []
+    for kind, need, have in (("ROWS", end, grid.get("rowCount", 1000)), ("COLUMNS", len(head), grid.get("columnCount", 26))):
+        if need > have:
+            grow.append({"appendDimension": {"sheetId": tab["sheetId"], "dimension": kind, "length": need - have + (200 if kind == "ROWS" else 5)}})
+    if grow:
+        google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": grow})
+    google("POST", f"{SHEETS}/{sid}/values:batchUpdate", token, json={"valueInputOption": "USER_ENTERED", "data": data})
+
+
+def sheet_time():
+    return get_kv("gs_time") or "20:00"
+
+
+def sheet_today():
+    now = datetime.now(ZoneInfo(DEFAULT_TZ))
+    return now.date(), now.strftime("%H:%M")
+
+
+def sheet_due():
+    today, clock_ = sheet_today()
+    return bool(GOOGLE_ID and get_kv("gs_refresh") and clock_ >= sheet_time() and get_kv("gs_last") != today.isoformat()
+                and time.time() - float(get_kv("gs_tried") or 0) > 600)       # after a failure, try again in 10 minutes
+
+
+def update_sheet(scheduled=False):
+    """Write today, and every day since the last daily update, which also corrects that day. Returns an error or ''."""
+    if not sheet_lock.acquire(blocking=not scheduled):
+        return ""
+    try:
+        today, clock_ = sheet_today()
+        last = get_kv("gs_last")
+        first = max(Date.fromisoformat(last) if last else today - timedelta(days=1), today - timedelta(days=60))
+        write_days([first + timedelta(days=n) for n in range((today - first).days + 1)] if last else [today])
+        if clock_ >= sheet_time():
+            set_kv("gs_last", today.isoformat())
+        set_kv("gs_ok", str(time.time())); set_kv("gs_error", "")
+        return ""
+    except SheetError as e:
+        set_kv("gs_error", str(e))
+        return str(e)
+    except Exception:
+        log.exception("sheet update failed")
+        set_kv("gs_error", "Something went wrong while writing to the sheet. RingAt will try again.")
+        return get_kv("gs_error")
+    finally:
+        sheet_lock.release()
+
+
+def daily_sheet():
+    set_kv("gs_tried", str(time.time()))
+    before = get_kv("gs_error")
+    err = update_sheet(scheduled=True)
+    if err and err != before:
+        send_email("RingAt: the Google Sheet was not updated", err)
+
+
+def google_callback():
+    return f"{PUBLIC_URL}/google/callback"
+
+
+@app.get("/google/status")
+def google_status():
+    h, m = map(int, sheet_time().split(":"))
+    return render_template("gsheet.html", ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
+                           error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0), callback=google_callback())
+
+
+@app.get("/google/connect")
+def google_connect():
+    if not (GOOGLE_ID and GOOGLE_SECRET):
+        return back("Google Sheets is not set up on the server yet.")
+    state = os.urandom(16).hex()
+    set_kv("gs_state", state)
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(dict(client_id=GOOGLE_ID, redirect_uri=google_callback(), response_type="code",
+                    scope=GOOGLE_SCOPE, access_type="offline", prompt="consent", state=state)))
+
+
+@app.get("/google/callback")
+def google_back():
+    state, done = get_kv("gs_state"), lambda ok, text: render_template("gdone.html", ok=ok, text=text)
+    set_kv("gs_state", "")
+    if not state or not hmac.compare_digest(state.encode(), request.args.get("state", "").encode()):
+        return done(False, "This sign-in has expired. Go back to RingAt and click Connect Google Sheets again.")
+    if not request.args.get("code"):
+        return done(False, "Google was not connected, because permission was not given.")
+    try:
+        t = google("POST", "https://oauth2.googleapis.com/token", data=dict(code=request.args["code"], client_id=GOOGLE_ID, client_secret=GOOGLE_SECRET,
+                   redirect_uri=google_callback(), grant_type="authorization_code"))
+    except SheetError as e:
+        return done(False, str(e))
+    if GOOGLE_SCOPE not in t.get("scope", "").split() or not t.get("refresh_token"):
+        return done(False, "Google did not give RingAt permission to make a sheet. Try again and leave the box ticked.")
+    set_kv("gs_refresh", t["refresh_token"])
+    err = update_sheet()
+    return done(not err, err or "Connected. Your sheet is ready.")
+
+
+@app.post("/google/<action>")
+def google_action(action):
+    if action == "send":
+        return back(update_sheet() or "The sheet is up to date.")
+    if action == "time":
+        try:
+            set_kv("gs_time", datetime.strptime(request.form.get("at", ""), "%H:%M").strftime("%H:%M"))
+        except ValueError:
+            return back("Not saved. Pick a time.")
+        return back("Saved.")
+    if action == "disconnect":
+        try:
+            requests.post("https://oauth2.googleapis.com/revoke", data={"token": get_kv("gs_refresh")}, timeout=10)
+        except requests.RequestException:
+            log.warning("Google did not confirm the disconnect")
+        for k in ("gs_refresh", "gs_error", "gs_last"):
+            set_kv(k, "")
+        return back("Google Sheets is disconnected. Your sheet is still in your Drive.")
+    abort(404)
 
 
 PER_PAGE = 50

@@ -618,3 +618,78 @@ def test_only_new_people_stops_mobile_calls_when_done(fresh, computer):
     turn_on(); s = go(new_camp(list_id=upload(), who="new"))
     for _ in range(2): nxt(s); after(s, DialCallStatus="busy")
     hang_up(s); a.tick(time.time() + 1); assert not a.live_session()
+
+class FakeGoogle:
+    """Just enough of Google Sheets: one file, one grid, dates turned into serial numbers the way Sheets does."""
+    def __init__(self): self.grid, self.tab, self.dead, self.made, self.size, self.gone = {}, "Daily", False, 0, [1000, 26], False
+    def cell(self, a1):
+        import re as rx; m = rx.fullmatch(r"([A-Z]+)(\d+)", a1); c = 0
+        for ch in m[1]: c = c * 26 + ord(ch) - 64
+        return int(m[2]), c
+    def __call__(self, method, url, token=None, **k):
+        from urllib.parse import unquote; from datetime import date
+        if "oauth2" in url:
+            if self.dead: a.set_kv("gs_refresh", ""); raise a.SheetError("Google ended the connection. Click Connect Google Sheets again.")
+            return {"access_token": "T", "refresh_token": "R", "scope": a.GOOGLE_SCOPE}
+        assert token == "T"; props = {"spreadsheetId": "S", "spreadsheetUrl": "https://docs.google.com/S", "sheets": [{"properties": {"sheetId": 7, "title": self.tab, "gridProperties": {"rowCount": self.size[0], "columnCount": self.size[1]}}}]}
+        if url == a.SHEETS: self.made += 1; self.grid, self.gone = {}, False; return props
+        if self.gone: e = a.SheetError("gone"); e.status = 404; raise e
+        if "fields=" in url: return props
+        if url.endswith("values:batchUpdate"):
+            for d in k["json"]["data"]:
+                rng = d["range"].rsplit("!", 1); assert rng[0] == "'" + self.tab.replace("'", "''") + "'"; r, c = self.cell(rng[1])
+                for i, v in enumerate(d["values"][0]):
+                    assert r <= self.size[0] and c + i <= self.size[1], "outside the grid"
+                    if isinstance(v, str) and len(v) == 10 and v[4] == "-": v = (date.fromisoformat(v) - date(1899, 12, 30)).days
+                    self.grid[r, c + i] = v
+            return {}
+        if url.endswith(":batchUpdate"):
+            for x in k["json"]["requests"]: self.size[x["appendDimension"]["dimension"] == "COLUMNS"] += x["appendDimension"]["length"]
+            return {}
+        rng = unquote(url.split("/values/")[1].split("?")[0]).rsplit("!", 1)[1]
+        if rng == "1:1": n = max([c for r, c in self.grid if r == 1], default=0); return {"values": [[self.grid.get((1, c), "") for c in range(1, n + 1)]]} if n else {}
+        c = self.cell(rng.split(":")[0] + "1")[1]; n = max([r for r, x in self.grid if x == c and self.grid[r, x] != ""], default=0)
+        return {"values": [[self.grid[r, c]] if (r, c) in self.grid else [] for r in range(1, n + 1)]}
+    def table(self):
+        from datetime import date, timedelta; w = max(c for _, c in self.grid); h = [self.grid.get((1, c), "") for c in range(1, w + 1)]; out = {}
+        for r in range(2, max(r for r, _ in self.grid) + 1):
+            row = dict(zip(h, [self.grid.get((r, c), "") for c in range(1, w + 1)])); out[(date(1899, 12, 30) + timedelta(days=row["Date"])).isoformat()] = row
+        return h, out
+
+@pytest.fixture
+def gs(monkeypatch):
+    g = FakeGoogle(); monkeypatch.setattr(a, "google", g); monkeypatch.setattr(a, "GOOGLE_ID", "id"); monkeypatch.setattr(a, "GOOGLE_SECRET", "sec"); g.now = ["2026-12-22", "12:00"]
+    from datetime import date; monkeypatch.setattr(a, "sheet_today", lambda: (date.fromisoformat(g.now[0]), g.now[1])); return g
+def dial(day, hour, outcome="voicemail", secs=0): a.q("insert into calls(phone,outcome,duration,at) values('+12125550111',?,?,?)", outcome, secs, datetime.fromisoformat(f"{day}T{hour}:00").replace(tzinfo=ZoneInfo("America/New_York")).timestamp())
+def connect():
+    u = web.get("/google/connect", **AUTH).headers["Location"]; assert "drive.file" in u and "access_type=offline" in u and "redirect_uri=https%3A%2F%2Fd.example.com%2Fgoogle%2Fcallback" in u
+    return web.get("/google/callback", query_string={"state": a.get_kv("gs_state"), "code": "c"}, **AUTH).text
+
+def test_sheet_connect_fills_past_days_then_daily(gs):
+    dial("2026-12-20", "09:05"); dial("2026-12-20", "16:30", "interested", 200); dial("2026-12-22", "09:00"); assert "is connected" in connect()
+    h, t = gs.table(); assert h[:5] == ["Date", "Dials", "First dial", "Last dial", "Talked 1+ minutes"] and set(t) == {"2026-12-20", "2026-12-22"}
+    r = t["2026-12-20"]; assert (r["Dials"], r["First dial"], r["Last dial"], r["Talked 1+ minutes"], r["Interested"], r["Voicemail"], r["Busy"]) == (2, "9:05 AM", "4:30 PM", 1, 1, 1, 0)
+    assert not a.sheet_due(); gs.now[1] = "20:00"; assert a.sheet_due(); dial("2026-12-22", "17:00", "busy"); a.daily_sheet(); assert gs.table()[1]["2026-12-22"]["Dials"] == 2 and not a.sheet_due() and gs.made == 1
+    dial("2026-12-22", "21:00", "no answer"); dial("2026-12-22", "21:05", "failed"); gs.now[:] = ["2026-12-25", "20:01"]; a.set_kv("gs_tried", ""); assert a.sheet_due(); a.daily_sheet()         # server was off two days
+    t = gs.table()[1]; assert list(t) == ["2026-12-20", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"] and t["2026-12-22"]["Dials"] == 3 and t["2026-12-24"]["Dials"] == 0 and t["2026-12-24"]["First dial"] == ""
+
+def test_sheet_can_be_rearranged(gs):
+    dial("2026-12-22", "09:00"); connect(); h, _ = gs.table(); gs.tab = "Mitch's numbers"
+    order = ["My notes", "Voicemail", "Date"] + [x for x in h if x not in ("Voicemail", "Date")]; old = gs.table()[1]["2026-12-22"]; gs.grid = {}
+    for c, x in enumerate(order, 1): gs.grid[1, c] = x; gs.grid[2, c] = "good day" if x == "My notes" else (Date_(2026, 12, 22) if x == "Date" else old[x])
+    disp(name="Booked demo", then="done"); dial("2026-12-22", "10:00", "Booked demo", 90); assert "up to date" in post("/google/send"); h, t = gs.table(); r = t["2026-12-22"]
+    assert len(t) == 1 and h == order + ["Booked demo"] and r["My notes"] == "good day" and r["Dials"] == 2 and r["Booked demo"] == 1 and r["Voicemail"] == 1
+    gs.grid[1, 3] = "Day"; assert "Date heading is missing" in post("/google/send")
+def Date_(y, m, d): from datetime import date; return (date(y, m, d) - date(1899, 12, 30)).days
+
+def test_sheet_problems(gs):
+    dial("2026-12-22", "09:00"); connect(); gs.size = [2, 8]; gs.now[:] = ["2026-12-23", "21:00"]; a.set_kv("gs_last", "2026-12-22"); assert "up to date" in post("/google/send") and gs.size[0] > 2                      # sheet was full
+    gs.gone = True; assert "up to date" in post("/google/send") and gs.made == 2 and "2026-12-22" in gs.table()[1]                                             # deleted: a new one, with the past days
+    gs.dead = True; assert "Google ended the connection" in post("/google/send") and "Connect Google Sheets" in web.get("/google/status", **AUTH).text and not a.sheet_due()
+    gs.dead = False; assert "expired" in web.get("/google/callback?state=bad&code=c", **AUTH).text and not a.get_kv("gs_refresh")
+    web.get("/google/connect", **AUTH); assert "permission was not given" in web.get("/google/callback", query_string={"state": a.get_kv("gs_state"), "error": "access_denied"}, **AUTH).text
+    assert web.get("/google/connect").status_code == 401 and "Saved" in post("/google/time", at="18:30") and a.sheet_time() == "18:30" and "Not saved" in post("/google/time", at="x")
+
+def test_sheet_not_set_up_yet():
+    x = web.get("/google/status", **AUTH).text; assert "https://d.example.com/google/callback" in x and "Publish app" in x and 'href="/google/connect"' not in x and not a.sheet_due()
+    assert [a.letters(n) for n in (0, 25, 26, 701, 702)] == ["A", "Z", "AA", "ZZ", "AAA"]

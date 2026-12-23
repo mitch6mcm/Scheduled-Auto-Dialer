@@ -46,6 +46,11 @@ On the **Settings** tab, turn results on or off and add up to 12 of your own. Do
 
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
+### Google Sheet
+Under **Reports**, **Connect Google Sheets** makes one sheet in your Google Drive and fills in one row per day at the time you choose. RingAt can only open the sheet it made. You can move columns, add your own and rename the file. Keep the headings in row 1, because RingAt finds its columns by name.
+
+RingAt has to be registered with Google once. The steps are shown under **Reports** until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set on the server.
+
 ## Contacts
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 
