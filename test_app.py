@@ -547,3 +547,23 @@ def test_registration_needs_business_profile(monkeypatch):
     assert "approve your Business Profile first" in post("/numbers/register/shaken") and not c.products and "Register</button>" not in web.get("/numbers/registrations", **AUTH).text
     monkeypatch.setattr(a, "client", fake(profile=None)); assert "Not started" in web.get("/numbers/registrations", **AUTH).text
     c.trusthub.v1.customer_profiles.list.side_effect = Exception("boom"); monkeypatch.setattr(a, "client", c); assert "Could not read" in web.get("/numbers/registrations", **AUTH).text; a.q("delete from numbers")
+
+def shaken_by_twilio(tel, status="twilio-approved"):
+    p = tel.trusthub.v1.trust_products.create("Auto", "x", a.REGISTRATIONS["shaken"][1]); p.status = status; p.nums.refuse = True; return p
+
+def test_shaken_added_by_twilio_only_needs_the_profile(tel):
+    shaken_by_twilio(tel); get = lambda: web.get("/numbers/registrations", **AUTH).text; assert "Add the other 4" in get()
+    assert "Done. Twilio links" in post("/numbers/register/shaken"); assert len(tel.profile_numbers.rows) == 4 and "4 of 4 numbers added" in get() and "Add the other" not in get()
+    assert "Done." in post("/numbers/register/shaken")                                    # pressing it again is harmless
+    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "Add the other 1" in get()
+
+def test_profile_that_refuses_numbers(tel):
+    shaken_by_twilio(tel); tel.profile_numbers.refuse = True; x = post("/numbers/register/shaken"); assert "will not let phone numbers be added to your profile My profile (BUprofile)" in x and "Done" not in x
+    good = NS(sid="BUbiz", status="twilio-approved", email="b@example.com", friendly_name="Business"); from fake_twilio import Links; biz = Links("channel_endpoint_sid")
+    tel.trusthub.v1.customer_profiles.list.side_effect = lambda limit: [tel.profile, good]
+    tel.trusthub.v1.customer_profiles.side_effect = lambda sid: NS(customer_profiles_channel_endpoint_assignment=biz if sid == "BUbiz" else tel.profile_numbers)
+    assert "Done." in post("/numbers/register/shaken") and len(biz.rows) == 4 and a.get_kv("profile_sid") == "BUbiz"      # uses the one that works
+
+def test_other_registrations_still_report_a_refusal(tel):
+    post("/numbers/register/cnam", display="Mitch"); next(iter(tel.products.values())).nums.refuse = True
+    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "Caller ID name did not go through" in post("/numbers/register/cnam")

@@ -1,13 +1,15 @@
 """A pretend Twilio for tests: owns numbers, sells numbers and keeps registrations, all in memory."""
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
+from twilio.base.exceptions import TwilioRestException
 
 
 class Links:                                   # numbers or objects attached to a profile or registration
-    def __init__(self, field, allowed=None): self.field, self.rows, self.allowed = field, [], allowed
+    def __init__(self, field, allowed=None): self.field, self.rows, self.allowed, self.refuse = field, [], allowed, False
     def list(self, limit=0): return list(self.rows)
     def create(self, **k):
         v = k.get("channel_endpoint_sid") or k["object_sid"]
+        if self.refuse: raise TwilioRestException(400, "/x", msg="Unable to create record: BUx is not eligible for ChannelEndpointAssignment with channel_endpoint_type: phone-number")
         assert v not in [getattr(r, self.field) for r in self.rows], "added twice"
         assert self.allowed is None or v in [r.channel_endpoint_sid for r in self.allowed.rows], "not on the business profile yet"
         self.rows.append(NS(sid=f"RA{len(self.rows)}{v}", **{self.field: v}))
@@ -28,7 +30,7 @@ def fake(own=("+12125550100",), profile="twilio-approved"):
     c.available_phone_numbers.return_value.local.list.side_effect = lambda area_code=305, **k: [NS(phone_number=f"+1{area_code}55501{i}") for i in (60, 61)]
     c.pricing.v1.phone_numbers.countries.return_value.fetch.return_value = NS(phone_number_prices=[{"number_type": "local", "current_price": "1.15"}])
     t = c.trusthub.v1
-    c.profile = NS(sid="BUprofile", status=profile, email="me@example.com"); c.profile_numbers = Links("channel_endpoint_sid"); c.products = {}
+    c.profile = NS(sid="BUprofile", status=profile, email="me@example.com", friendly_name="My profile"); c.profile_numbers = Links("channel_endpoint_sid"); c.products = {}
     t.customer_profiles.list.side_effect = lambda limit: [c.profile] if profile else []
     t.customer_profiles.return_value.customer_profiles_channel_endpoint_assignment = c.profile_numbers
     class Products:

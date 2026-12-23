@@ -1321,7 +1321,8 @@ def registration_state():
     order = {k: i for i, k in enumerate(REG_STATUS)}
     best = lambda xs: min(xs, key=lambda x: order.get(x.status, 9), default=None)
     products = trust().trust_products.list(limit=200)
-    return best(profiles), {k: best([p for p in products if p.policy_sid == policy]) for k, (_, policy) in REGISTRATIONS.items()}
+    known = [p for p in profiles if p.sid == get_kv("profile_sid") and p.status == "twilio-approved"]
+    return best(known or profiles), {k: best([p for p in products if p.policy_sid == policy]) for k, (_, policy) in REGISTRATIONS.items()}
 
 
 def add_numbers(assignments, sids):
@@ -1330,6 +1331,28 @@ def add_numbers(assignments, sids):
     for s in (new := [s for s in sids if s not in have]):
         assignments.create(channel_endpoint_type="phone-number", channel_endpoint_sid=s)
     return len(new)
+
+
+def refuses_numbers(e):
+    return "not eligible for ChannelEndpointAssignment" in str(getattr(e, "msg", e))
+
+
+def profile_with_numbers(sids):
+    """Put the numbers on an approved profile. Some kinds of profile do not take numbers, so try each approved one.
+    Returns (profile, None), or (None, a profile that refused)."""
+    refused = None
+    approved = [p for p in trust().customer_profiles.list(limit=50) if p.status == "twilio-approved"]
+    for p in sorted(approved, key=lambda p: p.sid != get_kv("profile_sid")):
+        try:
+            add_numbers(trust().customer_profiles(p.sid).customer_profiles_channel_endpoint_assignment, sids)
+        except TwilioRestException as e:
+            if not refuses_numbers(e):
+                raise
+            refused = p
+            continue
+        set_kv("profile_sid", p.sid)
+        return p, None
+    return None, refused
 
 
 @app.get("/numbers/registrations")
@@ -1341,7 +1364,10 @@ def registrations():
         for k, (name, _) in REGISTRATIONS.items():
             p, on = products[k], 0
             if p:
-                on = len({a.channel_endpoint_sid for a in trust().trust_products(p.sid).trust_products_channel_endpoint_assignment.list(limit=1000)} & set(own))
+                # STIR/SHAKEN that Twilio added to the profile by itself: what counts is which numbers are on the profile
+                box = (trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment if profile and k == "shaken" and get_kv("shaken_auto") == p.sid
+                       else trust().trust_products(p.sid).trust_products_channel_endpoint_assignment)
+                on = len({a.channel_endpoint_sid for a in box.list(limit=1000)} & set(own))
             can = len([x for x in own.values() if k != "cnam" or x[2:5] not in TOLL_FREE])
             regs.append(dict(kind=k, name=name, status=p.status if p else "", label=REG_STATUS.get(p.status, p.status) if p else "Not registered", on=on, can=can))
     except Exception as e:
@@ -1370,7 +1396,10 @@ def register(kind):
             sids = [r["sid"] for r in q("select * from numbers") if kind != "cnam" or r["phone"][2:5] not in TOLL_FREE]
             if not sids:
                 return back("You need a phone number first.")
-            add_numbers(trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment, sids)
+            profile, refused = profile_with_numbers(sids)
+            if not profile:
+                return back(f"Twilio will not let phone numbers be added to your profile {refused.friendly_name} ({refused.sid}). "
+                            "This can happen when it is an individual profile and not a business one. Ask Twilio support, and include that code.")
             if not p:
                 p = trust().trust_products.create(friendly_name=f"RingAt {name}", email=profile.email, policy_sid=policy)
             box = trust().trust_products(p.sid)
@@ -1386,7 +1415,14 @@ def register(kind):
                                                                                 "average_business_day_call_volume": f["volume"], "notes": ""}))
                     user = trust().end_users.create(friendly_name=f"RingAt {name}", **info)
                     box.trust_products_entity_assignments.create(object_sid=user.sid)
-            n = add_numbers(box.trust_products_channel_endpoint_assignment, sids)
+            try:
+                n = add_numbers(box.trust_products_channel_endpoint_assignment, sids)
+            except TwilioRestException as e:
+                if not (refuses_numbers(e) and kind == "shaken" and sent):
+                    raise
+                set_kv("shaken_auto", p.sid)
+                return back("Done. Twilio links STIR/SHAKEN to your Business Profile by itself, and your numbers are now on that profile."
+                            + ("" if p.status == "twilio-approved" else " It takes effect once Twilio approves it."))
             if not sent:
                 box.update(status="pending-review")
     except Exception as e:
