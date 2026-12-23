@@ -1219,7 +1219,7 @@ def sheet_today():
 
 def sheet_due():
     today, clock_ = sheet_today()
-    return bool(GOOGLE_ID and get_kv("gs_refresh") and clock_ >= sheet_time() and get_kv("gs_last") != today.isoformat()
+    return bool(GOOGLE_ID and get_kv("gs_refresh") and get_kv("gs_sheet") and clock_ >= sheet_time() and get_kv("gs_last") != today.isoformat()
                 and time.time() - float(get_kv("gs_tried") or 0) > 600)       # after a failure, try again in 10 minutes
 
 
@@ -1266,7 +1266,7 @@ def google_status():
     fields = [("Date", "date")] + day_numbers([sheet_today()[0]])[0]
     cols = match_columns(seen.get("heads", []), fields[1:], picked)
     fields += [(label(k[2:]), k) for k in dict.fromkeys(cols.values()) if k.startswith("o:") and k not in [f[1] for f in fields]]
-    return render_template("gsheet.html", picked=picked, seen=seen, fields=fields, columns=[(h, cols.get(i, "")) for i, h in enumerate(seen.get("heads", [])) if h],
+    return render_template("gsheet.html", sheet=bool(get_kv("gs_sheet")), picked=picked, seen=seen, fields=fields, columns=[(h, cols.get(i, "")) for i, h in enumerate(seen.get("heads", [])) if h],
                            has_date="date" in cols.values(), ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
                            error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0))
 
@@ -1301,6 +1301,9 @@ def google_back():
     if GOOGLE_SCOPE not in t.get("scope", "").split() or not t.get("refresh_token"):
         return done(False, "Google did not give RingAt permission to make a sheet. Try again and leave the box ticked.")
     set_kv("gs_refresh", t["refresh_token"])
+    if not get_kv("gs_sheet"):
+        set_kv("gs_error", "")
+        return done(True, "Now choose which sheet to use, back in RingAt.")
     err = update_sheet()
     return done(not err, err or "Connected. Your sheet is ready.")
 
@@ -1330,12 +1333,30 @@ def choose_sheet(t, sid, done):
             set_kv("gs_last", today.isoformat() if clock_ >= sheet_time() else ""); set_kv("gs_ok", "")
         set_kv("gs_picked", "1")
     names = ", ".join(got)
-    return done(True, (f"RingAt will fill in: {names}. " if got else "None of the headings match a RingAt number yet. ") + "Nothing has been written yet. Go back to RingAt to check the columns.",
+    return done(True, (f"RingAt will fill in: {names}. " if got else "None of the headings match a RingAt number yet. ") + "Nothing has been written yet, so check the columns first.",
                 "Your sheet is connected")
+
+
+@app.post("/google/picker")
+def google_picker():
+    """What Google's file window needs to open inside this page. The token lasts an hour and only reaches sheets already shared with RingAt."""
+    try:
+        return dict(token=google_token(), app=GOOGLE_ID.split("-")[0], key=E("GOOGLE_API_KEY", "").strip())
+    except SheetError as e:
+        return dict(error=str(e)), 409
 
 
 @app.post("/google/<action>")
 def google_action(action):
+    if action == "pick":
+        try:
+            return choose_sheet({"access_token": google_token()}, request.form.get("id", ""), lambda ok, text, title=None: back(text))
+        except SheetError as e:
+            return back(str(e))
+    if action == "new":
+        return back(update_sheet() or "Your new sheet is ready.")
+    if action == "send" and not get_kv("gs_sheet"):
+        return back("Choose a sheet first.")
     if action == "tab":
         try:
             with sheet_lock:

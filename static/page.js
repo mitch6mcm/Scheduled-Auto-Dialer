@@ -337,6 +337,27 @@ $('dash').addEventListener('click', e => {
   if (p) { rep.view = p.dataset.period; rep.back = 0; } else if (b) rep.back = b.dataset.back; else return;
   loadReport();
 });
+// Google's own list of your sheets, in a window on top of this page
+const gapiReady = () => new Promise((ok, no) => {
+  if (window.google?.picker) return ok();
+  const s = document.createElement('script'); s.src = 'https://apis.google.com/js/api.js'; s.onerror = no;
+  s.onload = () => gapi.load('picker', { callback: ok, onerror: no }); document.head.append(s);
+});
+$('dash').addEventListener('click', async e => {
+  const b = e.target.closest('.gspick'); if (!b) return;
+  b.disabled = true; $('gsoops').hidden = true;
+  try {
+    const r = await fetch('/google/picker', { method: 'POST' }), d = await r.json();
+    if (d.error) throw Error(d.error);
+    await gapiReady().catch(() => { throw Error('Google did not open. Use the link below instead.'); });
+    const P = google.picker, w = new P.PickerBuilder().setAppId(d.app).setOAuthToken(d.token).setOrigin(location.origin).setTitle('Choose a sheet for RingAt')
+      .addView(new P.DocsView(P.ViewId.SPREADSHEETS).setMode(P.DocsViewMode.LIST)).setSize(Math.min(1050, innerWidth - 20), Math.min(650, innerHeight - 40))
+      .setCallback(x => { if (x.action !== P.Action.PICKED) return; const f = $('gspickform'); f.elements.id.value = x.docs[0].id; f.requestSubmit(); });
+    if (d.key) w.setDeveloperKey(d.key);
+    w.build().setVisible(true);
+  } catch (x) { $('gsoops').hidden = false; $('gsoops').textContent = x.message; }
+  b.disabled = false;
+});
 let gsDirty = false;
 addEventListener('input', e => { if (e.target.closest && e.target.closest('#gsbox')) gsDirty = true; });      // do not refresh over choices not saved yet
 addEventListener('submit', e => { if (e.target.closest('#gsbox')) gsDirty = false; });
@@ -371,7 +392,7 @@ setInterval(refreshLive, 3000);
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const f = e.target, b = f.querySelector('button') || {}, stay = !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');

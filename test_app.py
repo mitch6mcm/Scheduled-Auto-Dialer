@@ -679,7 +679,9 @@ def gs(monkeypatch):
 def dial(day, hour, outcome="voicemail", secs=0): a.q("insert into calls(phone,outcome,duration,at) values('+12125550111',?,?,?)", outcome, secs, datetime.fromisoformat(f"{day}T{hour}:00").replace(tzinfo=ZoneInfo("America/New_York")).timestamp())
 def connect():
     u = web.get("/google/connect", **AUTH).headers["Location"]; assert "drive.file" in u and "access_type=offline" in u and "redirect_uri=https%3A%2F%2Fd.example.com%2Fgoogle%2Fcallback" in u
-    return web.get("/google/callback", query_string={"state": a.get_kv("gs_state"), "code": "c"}, **AUTH).text
+    new = not a.get_kv("gs_sheet"); x = web.get("/google/callback", query_string={"state": a.get_kv("gs_state"), "code": "c"}, **AUTH).text
+    if new: assert "choose which sheet" in x and not a.sheet_due() and "Choose a sheet first" in post("/google/send") and "Your new sheet is ready" in post("/google/new")
+    return x
 
 def test_sheet_connect_fills_past_days_then_daily(gs):
     dial("2026-12-20", "09:05"); dial("2026-12-20", "16:30", "interested", 200); dial("2026-12-22", "09:00"); assert "is connected" in connect()
@@ -752,3 +754,9 @@ def test_reading_dates_and_headings():
     assert f("12/31") == date(2026, 12, 31) and f("Fri, Jan 1st") == date(2027, 1, 1) and f("Tuesday, December 22, 2026") == date(2026, 12, 22) and f(46378) == date(2026, 12, 22) and f("1/2/27") == n
     assert f("Total") is None and f("") is None and f(12) is None and f("Monday") is None and f("2/30") is None
     assert a.plain("# of No-Answers") == a.plain("no answer") == a.plain("Total no answers")
+
+def test_pick_inside_ringat(gs):
+    connect(); assert web.post("/google/picker").status_code == 401 and web.get("/google/picker", **AUTH).status_code == 405; p = web.post("/google/picker", **AUTH).json; assert p == {"token": "T", "app": "id", "key": ""}
+    gs.picked = FakeGoogle("My sales log"); gs.picked.fill([["Date", "Dials"]]); assert "will fill in: Date, Dials" in post("/google/pick", id="P") and a.get_kv("gs_picked") and gs.picked.asked == [] and a.get_kv("gs_refresh") == "R"
+    assert "No sheet was chosen" in post("/google/pick", id="../x") and a.get_kv("gs_sheet") == "P"; s_ = web.get("/google/status", **AUTH).text; assert "Change sheet" in s_ and "T" != s_
+    gs.dead = True; assert web.post("/google/picker", **AUTH).status_code == 409 and "not connected" in post("/google/pick", id="P")
