@@ -274,12 +274,26 @@ $('dash').addEventListener('click', e => {
 setInterval(() => { if (!document.hidden && location.hash === '#reports') loadReport(); }, 5000);   // keeps up during a session
 
 // ----- dialer -----
+// Counts down every second. Uses the server's clock, so a wrong computer clock does not matter.
+let clockGap = 0, gapFrom = '';
+function countdown() {
+  for (const e of document.querySelectorAll('[data-start]')) {
+    if (e.dataset.now !== gapFrom && !document.hidden) { gapFrom = e.dataset.now; clockGap = +gapFrom - Date.now() / 1000; }
+    const left = Math.max(0, Math.ceil(+e.dataset.start - Date.now() / 1000 - clockGap));
+    const t = { d: Math.floor(left / 86400), h: Math.floor(left / 3600) % 24, m: Math.floor(left / 60) % 60, s: left % 60 }, two = n => String(n).padStart(2, '0');
+    if (e.className === 'mini') { e.textContent = (t.d ? t.d + 'd ' : '') + [t.h, t.m, t.s].map(two).join(':'); continue; }
+    for (const u of e.children) { u.querySelector('b').textContent = u.dataset.u === 'd' ? t.d : two(t[u.dataset.u]); if (u.dataset.u === 'd') u.hidden = !t.d; }
+  }
+  const w = document.querySelector('.noaudio'); if (w) w.hidden = !hasHeadset || ready;
+}
+setInterval(countdown, 1000);
 async function refreshLive() {
   if (document.hidden || document.querySelector('[data-view=campaigns]').hidden) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
-    for (const id of ['live', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
+    for (const id of ['live', 'next', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
+    countdown();
   } catch (e) {}
 }
 setInterval(refreshLive, 3000);
@@ -287,16 +301,16 @@ setInterval(refreshLive, 3000);
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings]'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
     const keep = ['audio', 'state'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
-    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); scrollTo(0, stay ? y : 0);
+    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });
-banner(); screen();
+banner(); screen(); countdown();
 if (hasHeadset) autoConnect();

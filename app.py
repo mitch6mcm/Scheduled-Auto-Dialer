@@ -669,6 +669,37 @@ def due(sch, now):
     return start if start - 60 <= now < start + 300 else None
 
 
+def next_start(c, now, live=None):
+    """When a switched-on campaign starts next, or None. While it is connecting for a start, that start still counts."""
+    if live and live["campaign_id"] == c["id"] and live["start_at"] > now:
+        return live["start_at"]
+    if not c["enabled"] or not (c["days"] or c["date"]):
+        return None
+    tz = ZoneInfo(c["tz"])
+    h, m = map(int, c["at"].split(":"))
+    today = datetime.fromtimestamp(now, tz).date()
+    for d in [datetime.strptime(c["date"], "%Y-%m-%d").date()] if c["date"] else [today + timedelta(days=n) for n in range(8)]:
+        start = datetime(d.year, d.month, d.day, h, m, tzinfo=tz).timestamp()
+        if start > now and c["last_run"] != d.isoformat() and (c["date"] or str(d.weekday()) in c["days"]):
+            return start
+    return None
+
+
+def upcoming():
+    now, live = time.time(), live_session()
+    rows = q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id")
+    out = [dict(title=c["name"] or c["list_name"], start=t, tz=c["tz"]) for c in rows if (t := next_start(c, now, live))]
+    return sorted(out, key=lambda x: x["start"])
+
+
+@app.template_filter("startday")
+def startday(x):
+    t, now = (datetime.fromtimestamp(v, ZoneInfo(x["tz"])) for v in (x["start"], time.time()))
+    gap = (t.date() - now.date()).days
+    day = "Today" if gap == 0 else "Tomorrow" if gap == 1 else f"{t:%A, %B} {t.day}"
+    return f"{day} at {t:%-I:%M %p} {x['tz'].split('/')[1].replace('_', ' ')} time"
+
+
 def tick(now=None):
     now = time.time() if now is None else now
     with lock:
@@ -752,7 +783,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES, mode=dial_mode())
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time())
 
 
 @app.get("/health")
@@ -894,7 +925,7 @@ def history(i):
 @app.get("/live")
 def live():
     d = live_data()
-    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d)}
+    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "next": render_template("next.html", **d)}
 
 
 @app.post("/settings")
@@ -1294,7 +1325,12 @@ def change_campaign(i, action):
         q("delete from schedules where id=?", i)
         q("delete from campaign_leads where campaign_id=?", i)
     elif action == "toggle":
+        c = one("select * from schedules where id=?", i)
+        if c and not c["enabled"] and c["date"] and not next_start(dict(c) | {"enabled": 1, "last_run": ""}, time.time()):
+            return back("That date and time has passed. Click Edit to pick a new one.")
         q("update schedules set enabled=1-enabled where id=?", i)
+        if c and c["date"] and not c["enabled"]:
+            q("update schedules set last_run='' where id=?", i)
     return back()
 
 

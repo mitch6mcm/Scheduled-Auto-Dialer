@@ -16,10 +16,11 @@
 <div data-view="campaigns"><h1>Campaigns</h1>
 {% if computer %}<section id="state" hidden></section>{% endif %}
 <div id="live">{% include 'live.html' %}</div>
-<section><h2>Scheduled campaigns</h2>{% if campaigns %}{% for c in campaigns %}<article class="camp"><div class="row between"><div><h3>{{ c.title }}</h3>
+<div id="next">{% include 'next.html' %}</div>
+<section><h2>Scheduled campaigns</h2>{% if campaigns %}{% for c in campaigns %}<article class="camp"><div class="row between"><div><h3 id="camp{{ c.id }}">{{ c.title }}</h3>
 <p>{{ 'Contacts you picked' if c.picked else 'List: ' ~ c.list_name }}. {{ c.todo }} lead{{ '' if c.todo == 1 else 's' }}{% if c.total > c.todo %}, plus {{ c.total - c.todo }} that cannot be called{% endif %}. {% if c.max_leads %}Calls up to {{ c.max_leads }} each session.{% else %}Calls all of them.{% endif %}</p>
-<p>{% if c.when == 'hand' %}No set time. Start it yourself.{% else %}{{ c.at|clock }} <small>{{ c.tz.split('/')[1].replace('_', ' ') }} time</small>, {% if c.date %}once on {{ c.date }}{% else %}{% for d in c.days %}{{ days[d|int] }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}. <b>{{ 'On' if c.enabled else 'Off' }}</b>{% endif %}</p></div>
-<div class="row"><form method="post" action="/campaigns/{{ c.id }}/start"><button>Start now</button></form>{% if c.when != 'hand' %}<form method="post" action="/campaigns/{{ c.id }}/toggle"><button>Turn {{ 'off' if c.enabled else 'on' }}</button></form>{% endif %}<form method="post" action="/campaigns/{{ c.id }}/delete" onsubmit="return confirm('Delete this campaign? Its contacts and call history stay.')"><button class="stop">Delete</button></form></div></div>
+<p>{% if c.when == 'hand' %}No set time. Start it yourself.{% else %}{{ c.at|clock }} <small>{{ c.tz.split('/')[1].replace('_', ' ') }} time</small>, {% if c.date %}once on {{ c.date }}{% else %}{% for d in c.days %}{{ days[d|int] }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}.{% endif %}</p></div>
+<div class="row"><form method="post" action="/campaigns/{{ c.id }}/start"><button>Start now</button></form>{% if c.when != 'hand' %}<form method="post" action="/campaigns/{{ c.id }}/toggle"><button role="switch" aria-labelledby="camp{{ c.id }}" aria-checked="{{ 'true' if c.enabled else 'false' }}" class="switch big"><span></span>{{ 'On' if c.enabled else 'Off' }}</button></form>{% endif %}<form method="post" action="/campaigns/{{ c.id }}/delete" onsubmit="return confirm('Delete this campaign? Its contacts and call history stay.')"><button class="stop">Delete</button></form></div></div>
 <details><summary>Edit</summary>{{ campaign_form(c) }}</details>{% if c.picked %}<p><a href="#leads" data-list="c{{ c.id }}">See or remove its contacts</a></p>{% endif %}</article>{% endfor %}{% else %}<p>No campaigns yet.</p>{% endif %}</section>
 <section><h2>New campaign</h2>{% if lists %}<p>Calls people from a lead list. To choose people one by one, <a href="#leads" data-list="">tick them under Contacts</a>.</p>{{ campaign_form(none) }}
 <p>{{ 'Your audio connects about a minute early.' if computer else 'Your phone rings about a minute early.' }}</p>{% else %}<p><a href="#leads">Upload a lead list</a> first.</p>{% endif %}</section>
@@ -84,4 +85,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=18"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=19"></script></html>

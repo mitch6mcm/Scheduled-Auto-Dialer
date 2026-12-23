@@ -417,7 +417,7 @@ def test_campaigns_upgrade_old_database():
     for t_, cols in (("schedules", ("name", "max_leads", "picked")), ("sessions", ("campaign_id", "max_leads", "title"))):
         for col in cols: con.execute(f"alter table {t_} drop column {col}")
     con.execute("insert into schedules(list_id,days,at,tz) values(?,'01234','09:00','America/New_York')", (lid,)); con.commit(); con.close()
-    a.init_db(); a.init_db(); x = web.get("/", **AUTH).text; assert "<h3>L</h3>" in x and "Calls all of them" in x
+    a.init_db(); a.init_db(); x = web.get("/", **AUTH).text; assert ">L</h3>" in x and "Calls all of them" in x
     s = go(a.one("select id from schedules")["id"]); assert "+12125550111" in nxt(s)
 
 def test_any_past_result_can_be_called_again():
@@ -453,3 +453,23 @@ def test_three_a_day_where_the_state_limits_it():
         s = go(cid)
         while "Dial" in nxt(s): after(s, DialCallStatus="busy")
     assert dialed().count("0") == 3 and dialed().count("1") == 5
+
+def test_next_start():
+    ts = lambda d, h, m=0, mo=12, y=2026: datetime(y, mo, d, h, m, tzinfo=ZoneInfo("America/New_York")).timestamp()
+    c = dict(id=1, enabled=1, days="01234", at="09:00", tz="America/New_York", date="", last_run="")
+    assert a.next_start(c, ts(21, 8)) == ts(21, 9) and a.next_start(c, ts(21, 10)) == ts(22, 9) and a.next_start(c, ts(25, 10)) == ts(28, 9)
+    assert a.next_start(c | {"last_run": "2026-12-21"}, ts(21, 8, 59)) == ts(22, 9)
+    assert a.next_start(c | {"last_run": "2026-12-21"}, ts(21, 8, 59), {"campaign_id": 1, "start_at": ts(21, 9)}) == ts(21, 9)     # connecting early
+    assert a.next_start(c | {"days": "0"}, ts(21, 9, 30)) == ts(28, 9) and a.next_start(c | {"days": ""}, ts(21, 8)) is None and a.next_start(c | {"enabled": 0}, ts(21, 8)) is None
+    once = c | {"days": "", "date": "2026-12-23"}; assert a.next_start(once, ts(21, 8)) == ts(23, 9) and a.next_start(once, ts(24, 8)) is None
+    assert a.next_start(c | {"days": "0123456"}, ts(13, 12, mo=3, y=2027)) == ts(14, 9, mo=3, y=2027)                                # clocks change overnight
+
+def test_countdown_follows_the_switch():
+    lid = upload(); every = [str(d) for d in range(7)]
+    one_ = new_camp(name="Early", list_id=lid, when="repeat", days=every, at="00:01"); new_camp(name="By hand", list_id=lid)
+    nxt_ = lambda: web.get("/live", **AUTH).json["next"]; assert "Early" in nxt_() and "By hand" not in nxt_() and nxt_().count("data-start") == 1
+    new_camp(name="Late", list_id=lid, when="repeat", days=every, at="23:59"); assert nxt_().count("data-start") == 2
+    for i in (one_, one_ + 2): camp(f"/{i}/toggle")
+    assert "No campaign is turned on" in nxt_()
+    a.q("insert into schedules(name,list_id,days,at,tz,date,enabled) values('Old',?,'','09:00','America/New_York','2020-01-01',0)", lid)
+    assert "has passed" in camp(f"/{a.one('select max(id) i from schedules')['i']}/toggle")

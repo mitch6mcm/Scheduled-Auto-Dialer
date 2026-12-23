@@ -1,0 +1,6 @@
+<section class="next"><h2>Next campaign</h2>
+{% if upcoming %}{% set c = upcoming[0] %}<p class="nm">{{ c.title }}</p>
+<div class="clock" role="timer" aria-label="Time until {{ c.title }} starts" data-start="{{ c.start }}" data-now="{{ now }}"><span data-u="d" hidden><b></b>days</span><span data-u="h"><b></b>hours</span><span data-u="m"><b></b>minutes</span><span data-u="s"><b></b>seconds</span></div>
+<p>{{ c|startday }}</p><p class="noaudio" hidden>Your audio is not connected. <a href="#settings">Connect it in Settings</a></p>
+{% if upcoming|length > 1 %}<ul class="later">{% for c in upcoming[1:] %}<li><b>{{ c.title }}</b><span class="mini" data-start="{{ c.start }}" data-now="{{ now }}"></span><span>{{ c|startday }}</span></li>{% endfor %}</ul>{% endif %}
+{% else %}<p>No campaign is turned on. Turn one on below to see its countdown.</p>{% endif %}</section>
