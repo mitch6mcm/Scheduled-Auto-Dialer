@@ -149,8 +149,30 @@ def set_kv(k, v):
     q("insert or replace into kv values(?,?)", k, v)
 
 
+# ---------- settings page: saved here, and used instead of the values set on the server ----------
+ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"]
+RING_AGAIN, HUNG_UP_AGAIN = 30, 0     # seconds before calling your mobile back: not picked up / hung up mid-session
+# name: (variable, lowest, highest). Under 15 seconds of ringing is not allowed for US telemarketing calls.
+LIMITS = {"hour_start": ("HOUR_START", 8, 20), "hour_end": ("HOUR_END", 9, 21), "attempts": ("MAX_ATTEMPTS", 1, 10),
+          "ring": ("RING_SECONDS", 15, 60), "wrap": ("WRAP_SECONDS", 1, 60), "again": ("RING_AGAIN", 10, 600)}
+SERVER_VALUES = {v: globals()[v] for v, _, _ in LIMITS.values()} | {"DEFAULT_TZ": DEFAULT_TZ}
+
+
+def settings():
+    return {k: globals()[v] for k, (v, _, _) in LIMITS.items()} | {"tz": DEFAULT_TZ}
+
+
+def load_settings():
+    globals().update(SERVER_VALUES)
+    for k, (var, low, high) in LIMITS.items():
+        v = get_kv("set_" + k)
+        if v.isdigit() and low <= int(v) <= high:
+            globals()[var] = int(v)
+    if get_kv("set_tz"):
+        globals()["DEFAULT_TZ"] = get_kv("set_tz")
+
+
 # ---------- accountability: if the computer is not connected, keep calling a mobile phone ----------
-RING_AGAIN, HUNG_UP_AGAIN = 30, 0     # seconds before calling back: not picked up / hung up mid-session
 
 
 def backup_phone():
@@ -681,7 +703,8 @@ def home():
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), mode=dial_mode(),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), mode=dial_mode(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
+        hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
 
@@ -777,6 +800,31 @@ def history(i):
 def live():
     d = live_data()
     return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d)}
+
+
+@app.post("/settings")
+def save_settings():
+    f, new = request.form, {}
+    if f.get("reset"):
+        q("delete from kv where k like 'set!_%' escape '!'")
+        load_settings()
+        return back("Settings are back to their defaults.")
+    names = {"hour_start": "Start calling", "hour_end": "Stop calling", "attempts": "Tries per lead", "ring": "Ring each lead for",
+             "wrap": "Time to mark a result", "again": "Wait before calling your mobile again"}
+    for k, (_, low, high) in LIMITS.items():
+        v = f.get(k, "").strip()
+        if not re.fullmatch(r"\d{1,4}", v) or not low <= int(v) <= high:
+            return back(f"Not saved. {names[k]} must be a whole number from {low} to {high}.")
+        new[k] = str(int(v))
+    if int(new["hour_start"]) >= int(new["hour_end"]):
+        return back("Not saved. The stop time has to be later than the start time.")
+    if f.get("tz") not in ZONES + [DEFAULT_TZ]:
+        return back("Not saved. Pick a time zone from the list.")
+    with lock:
+        for k, v in (new | {"tz": f["tz"]}).items():
+            set_kv("set_" + k, v)
+        load_settings()
+    return back("Settings saved.")
 
 
 @app.post("/mode/<name>")
@@ -1072,5 +1120,6 @@ def export():
 
 
 init_db()
+load_settings()
 if E("RUN_SCHEDULER", "yes") == "yes":
     threading.Thread(target=run_scheduler, daemon=True).start()

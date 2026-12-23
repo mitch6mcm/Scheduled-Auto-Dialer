@@ -280,3 +280,24 @@ def test_blocking_still_works_without_its_section(fresh):
     lid = upload(); x = web.get("/", **AUTH).text; assert 'data-view="blocked"' not in x and "#blocked" not in x
     web.post("/dnc", data={"phone": "2125550111"}, **AUTH)                    # the Do not call button in Recent calls
     s = begin(); assert "+12125550112" in nxt(s) and a.one("select 1 from dnc where phone='+12125550111'")
+
+@pytest.fixture
+def clean_settings():
+    yield
+    a.q("delete from kv"); a.load_settings()
+GOOD = dict(hour_start="8", hour_end="18", attempts="2", ring="20", wrap="9", again="45", tz="America/Chicago")
+
+def test_settings_save_apply_and_reset(fresh, computer, clean_settings):
+    before = a.settings(); post = lambda **k: web.post("/settings", data=k, follow_redirects=True, **AUTH).text
+    assert "Settings saved" in post(**GOOD)
+    want = {k: int(v) if v.isdigit() else v for k, v in GOOD.items()}; assert a.settings() == want
+    a.load_settings(); assert a.settings() == want                                  # survives a restart
+    s = begin(); assert 'timeout="20"' in nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress")
+    assert 'length="9"' in after(s, DialCallStatus="completed", DialCallDuration="30")
+    for bad in (dict(hour_start="7"), dict(hour_end="22"), dict(hour_start="18"), dict(ring="5"), dict(attempts="0"), dict(wrap="x"), dict(again="1"), dict(tz="Mars")):
+        assert "Not saved" in post(**(GOOD | bad)) and a.settings() == want
+    a.set_kv("mode", "manual"); post(reset="1"); assert a.settings() == before and a.dial_mode() == "manual"
+
+def test_fewer_tries(fresh, clean_settings):
+    web.post("/settings", data=GOOD | {"attempts": "1"}, **AUTH); s = begin(); nxt(s); after(s, DialCallStatus="no-answer")
+    assert a.one("select status from leads where phone='+12125550111'")["status"] == "done"

@@ -72,6 +72,8 @@ A CSV file whose first row has headings. Only `phone` is required.
 | `consent` | `yes` only if this person gave written consent to be autodialed |
 
 ## Optional settings
+Calling hours, tries, ring time, wait times and the time zone can be changed on the **Settings** tab. What you save there is used instead of the values below. The rest are set on your server.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `SKIP_CELLS_WITHOUT_CONSENT` | `yes` | Looks up each number's line type (small Twilio fee) and skips cell phones without consent. Get legal advice before turning this off |
