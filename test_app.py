@@ -839,3 +839,6 @@ def test_spotify_down_never_keeps_a_lead_waiting(fresh, sp):
 
 def test_ringing_stays_on_a_mobile(fresh, sp):
     post("/music/ringing"); post("/music/ding"); s = begin(); a.q("update sessions set via='phone' where id=?", s["id"]); nxt(s); lead("in-progress"); fresh.calls.return_value.user_defined_messages.create.assert_not_called()
+
+def test_open_page_notices_an_update():
+    r = web.get("/", **AUTH); v = r.headers["X-Page"]; assert f'page.js?v={v}" data-v="{v}"' in r.text and web.get("/headset/state", **AUTH).headers["X-Page"] == v == a.page_version()

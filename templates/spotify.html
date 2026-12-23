@@ -10,4 +10,4 @@
 <p>Turn this off to hear no ringing while a lead's phone rings. Only the ringing is taken out, so you hear them from their first word. This works for calls on your computer. On your mobile, you always hear the ringing.</p></section>
 <section><div class="row between"><h2 id="dgl">Ding when someone answers</h2><form method="post" action="/music/ding"><button role="switch" aria-labelledby="dgl" aria-checked="{{ 'true' if ding else 'false' }}" class="switch"><span></span>{{ 'On' if ding else 'Off' }}</button></form></div>
 <p>When a lead picks up, your music stops, you hear a ding, and then their first word. Only you hear the ding. Voicemails ding too. This works for calls on your computer.</p>
-<button type="button" id="dingtest">Hear the ding</button></section>
+<div class="row"><button type="button" id="dingtest">Hear the ding</button><p id="dingmsg" role="status"></p></div></section>

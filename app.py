@@ -1,7 +1,7 @@
 """Scheduled hands-free dialer. Your phone call is the "parent"; each lead is dialed onto it,
 one at a time, so a lead can only ever be ringing while you are on the line.
 Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
-import csv, functools, hmac, io, json, logging, os, re, smtplib, sqlite3, threading, time
+import csv, functools, hashlib, hmac, io, json, logging, os, re, smtplib, sqlite3, threading, time
 from datetime import date as Date, datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlparse
@@ -850,6 +850,21 @@ def run_scheduler():
 
 
 # ---------- dashboard ----------
+def page_version():
+    """Changes whenever the page's own code does, so an open page can tell that it is out of date."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return hashlib.md5(b"".join(open(os.path.join(here, "static", f), "rb").read() for f in ("page.js", "ring.js"))).hexdigest()[:8]
+
+
+PAGE_V = page_version()
+
+
+@app.after_request
+def say_version(r):
+    r.headers["X-Page"] = PAGE_V
+    return r
+
+
 @app.before_request
 def guard():
     if request.path.startswith(("/twiml/", "/hook/")) or request.path == "/health":
@@ -916,7 +931,7 @@ def home():
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
                  sum(d.status='callback') callbacks,
                  (select name from list_files where list_id=l.id) file from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
-    return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
+    return render_template("index.html", page_v=PAGE_V, lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         campaigns=campaigns(),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],

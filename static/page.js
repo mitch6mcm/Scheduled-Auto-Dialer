@@ -162,9 +162,10 @@ function normalSound() {
   if (gate) { gate.player.pause(); gate.player.srcObject = null; gate.source.disconnect(); gate.node.disconnect(); gate.copies.forEach(t => t.stop()); gate.timers.forEach(clearTimeout); gate = null; }
 }
 async function toSpeaker() {     // a place to play sound, on the speaker you chose
-  const to = gateContext.createMediaStreamDestination(), player = new Audio(); player.srcObject = to.stream;
-  if (canPickSpeaker && $('spk') && $('spk').value !== 'default') await player.setSinkId($('spk').value);
-  await player.play(); return { to, player };
+  const to = gateContext.createMediaStreamDestination(), player = new Audio(); let lost = false; player.srcObject = to.stream;
+  if (canPickSpeaker && $('spk') && $('spk').value !== 'default') await player.setSinkId($('spk').value)
+    .catch(e => { console.error(e); lost = true; });      // that speaker is gone: use the normal one
+  await player.play(); return { to, player, lost };
 }
 function ding(to) {              // two quick notes, a quarter of a second
   const now = gateContext.currentTime;
@@ -211,7 +212,12 @@ function ringSignal(m) {
 }
 document.addEventListener('click', async e => {
   if (e.target.id !== 'dingtest') return;
-  try { await gateReady(); const { to, player } = await toSpeaker(); ding(to); setTimeout(() => player.pause(), 1500); } catch (x) { console.error(x); }
+  const say = t => { if ($('dingmsg')) $('dingmsg').textContent = t; };
+  try {
+    await gateReady(); const { to, player, lost } = await toSpeaker(), name = $('spk')?.selectedOptions[0]?.text;
+    ding(to); setTimeout(() => player.pause(), 1500);
+    say(lost ? `${name} is not connected, so it played on your computer's normal speaker. Pick another speaker under Audio.` : `Played on: ${name || 'your computer'}. If you heard nothing, check the speaker under Audio and your volume.`);
+  } catch (x) { console.error(x); say('Could not play it: ' + x.message); }
 });
 async function connect() {
   if (ready || connecting) return;
@@ -265,7 +271,7 @@ addEventListener('pagehide', () => [...waiting.keys()].forEach(sendNote));
 
 async function refreshState() {
   try {
-    const r = await fetch('/headset/state?ready=' + (ready ? 1 : 0));
+    const r = current(await fetch('/headset/state?ready=' + (ready ? 1 : 0)));
     if (r.ok) { const h = await r.text(); if (plain(h) !== lastState) {
       // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
       const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;
@@ -347,8 +353,13 @@ $('dash').addEventListener('click', async e => {
 });
 
 // ----- phone numbers -----
+// After an update, a page that is still open runs the old code: say so.
+const pageV = document.currentScript?.dataset.v;
+function current(r) { const v = r.headers.get('X-Page'); if (pageV && v && v !== pageV) $('stale').hidden = false; return r; }
+const checkVersion = () => fetch('/health').then(current).catch(() => {});
+setInterval(checkVersion, 60000); addEventListener('focus', checkVersion);
 async function fill(id, url) {
-  try { const r = await fetch(url); if (!r.ok) throw Error(); $(id).innerHTML = await r.text(); }
+  try { const r = current(await fetch(url)); if (!r.ok) throw Error(); $(id).innerHTML = await r.text(); }
   catch (e) { $(id).textContent = 'Could not load this. Check your connection and open the page again.'; }
 }
 async function loadNumbers() { await fill('numbox', '/numbers'); fill('areas', '/numbers/areas'); fill('regbox', '/numbers/registrations'); }
