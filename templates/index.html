@@ -10,7 +10,7 @@
 <label for="{{ k }}tz">Time zone</label><select id="{{ k }}tz" name="tz">{% set now = c.tz if c else tz %}{% for z in zones + ([now] if now not in zones else []) %}<option value="{{ z }}" {{ 'selected' if z == now }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select></div>
 <button class="go">Save campaign</button></form>{% endmacro %}
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RingAt</title><link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="campaigns">Campaigns</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a>{% if computer %}<a href="#mobile" data-tab="mobile">Mobile</a>{% endif %}<a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dot"></span><span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
+{% include 'style.html' %}<header><nav aria-label="Main"><b><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</b><a href="#" data-tab="campaigns">Campaigns</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a><a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dot"></span><span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
 <main id="dash"><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
@@ -45,11 +45,6 @@
 <div data-view="reports" hidden><h1>Reports</h1>
 <div class="seg" role="group" aria-label="Time period"><button type="button" data-period="day">Today</button><button type="button" data-period="week">Week</button><button type="button" data-period="month">Month</button><button type="button" data-period="all">All time</button></div>
 <section id="report"><p>Loading report.</p></section></div>
-{% if computer %}<div data-view="mobile" hidden><section><div class="row between"><h1>Mobile</h1><form method="post" action="/accountability/toggle"><button role="switch" aria-checked="{{ 'true' if acct.on and acct.ok else 'false' }}" class="switch"><span></span>{{ 'On' if acct.on and acct.ok else 'Off' }}</button></form></div>
-<p>If the computer is not connected when a session starts, this mobile phone gets called instead. Press 1 and the leads start ringing on that same call.</p>
-<p>If nobody picks up or presses 1, it calls again {{ set.again }} seconds later. If they hang up partway, it calls right back. It keeps going until every lead in that session has been called.</p>
-<form method="post" action="/accountability" class="row"><label for="ap">Mobile number</label><input id="ap" name="phone" type="tel" value="{{ acct.phone[2:] }}" placeholder="(212) 555-0123" required class="tel"><button>{{ 'Change number' if acct.ok else 'Save and confirm' }}</button></form>
-<p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} A session cannot be cancelled from the phone, only with Stop on the Calls tab. No reminder calls between 9 PM and 7:50 AM.</p></section></div>{% endif %}
 <div data-view="numbers" hidden><p><a href="#settings">Back to settings</a></p><h1>Phone numbers</h1>
 <div id="numbox"><section><p>Loading your numbers from Twilio.</p></section></div>
 <section id="buybox"><h2>Buy a number</h2><div id="areas"></div><div class="adddisp"><div><label for="ba">Area code</label><input id="ba" inputmode="numeric" maxlength="3" placeholder="212"></div><div><label for="bs">Or state</label><input id="bs" maxlength="20" placeholder="NY"></div><button type="button" class="go" id="bgo">Search</button></div><div id="found" aria-live="polite"></div></section>
@@ -79,6 +74,11 @@
 </section>
 <section><h2>Autopilot: results marked by themselves</h2><p>You do not have to click anything for these. If you pick a result yourself, yours is kept instead.</p>
 <dl class="auto"><div><dt>No answer</dt><dd>It rang and nobody picked up.</dd></div><div><dt>Busy</dt><dd>The line was busy.</dd></div><div><dt>Voicemail</dt><dd>A machine picked up, so it hung up.</dd></div><div><dt>Answered</dt><dd>A person picked up and the call lasted under 1 minute.</dd></div><div><dt>Conversation</dt><dd>A person picked up and the call lasted 1 minute or more.</dd></div></dl></section>
+{% if computer %}<div id="mobile"><section><div class="row between"><h2>Mobile</h2><form method="post" action="/accountability/toggle"><button role="switch" aria-checked="{{ 'true' if acct.on and acct.ok else 'false' }}" class="switch"><span></span>{{ 'On' if acct.on and acct.ok else 'Off' }}</button></form></div>
+<p>If the computer is not connected when a session starts, this mobile phone gets called instead. Press 1 and the leads start ringing on that same call.</p>
+<p>If nobody picks up or presses 1, it calls again {{ set.again }} seconds later. If they hang up partway, it calls right back. It keeps going until every lead in that session has been called.</p>
+<form method="post" action="/accountability" class="row"><label for="ap">Mobile number</label><input id="ap" name="phone" type="tel" value="{{ acct.phone[2:] }}" placeholder="(212) 555-0123" required class="tel"><button>{{ 'Change number' if acct.ok else 'Save and confirm' }}</button></form>
+<p>{% if acct.ok %}Confirmed.{% elif acct.phone %}Not confirmed yet. Answer the call to this phone and press 1, then refresh. To get another call, save again.{% else %}The phone gets one call first, and whoever answers has to press 1 to agree.{% endif %} A session cannot be cancelled from the phone, only with Stop on the Campaigns page. No reminder calls between 9 PM and 7:50 AM.</p></section></div>{% endif %}
 <h2 class="part">Calls and time</h2>
 <form method="post" action="/settings" class="set">
 <section><h2>Calling hours</h2><p>In each lead's own time zone. Federal rules allow 8 AM to 9 PM, and some states allow less.</p>
@@ -91,4 +91,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=20"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=21"></script></html>

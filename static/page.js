@@ -4,7 +4,7 @@ let device, ready = false, wanted = false, connecting = false, call = null, lock
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'campaigns', calls: 'campaigns', accountability: 'mobile', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'campaigns', calls: 'campaigns', accountability: 'settings', mobile: 'settings', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
   const tab = views.some(v => v.dataset.view === want) ? want : 'campaigns';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
@@ -15,6 +15,7 @@ function screen() {
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
   screen(); scrollTo(0, 0);
+  if (['#mobile', '#accountability'].includes(location.hash)) $('mobile')?.scrollIntoView();
 });
 
 // ----- headset -----
