@@ -33,7 +33,7 @@ If the page is not open and Mobile is off, the server keeps trying for about 5 m
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
 ## Campaigns
-A campaign says who to call, how many, and when. Make one from a lead list on the **Campaigns** tab, or tick people under **Leads**, Contacts, and add them to one. The number of leads is per session: a daily campaign set to 50 calls up to 50 each day and carries on where it stopped. A campaign with no set time is started with **Start now**. Adding someone who was already finished makes them ready to call again. Blocked and skipped people are still not called.
+A campaign says who to call, how many, and when. Make one from a lead list on the **Campaigns** tab, or tick people under **Leads**, Contacts, and add them to one. The number of leads is per session: a daily campaign set to 50 calls up to 50 each day and works through the list, starting with people never called and then whoever was called longest ago. A campaign with no set time is started with **Start now**. Past results never stop someone from being called again. Each person is called once per session. These are still never called: people who asked not to be, cell phones without consent, and invalid numbers. Calling hours always apply, and leads in Florida, Maryland and Oklahoma get at most 3 calls in 24 hours, which is the limit there.
 
 ## Dialing modes
 Choose one on the **Settings** tab, under Dispositions, before a session starts. Turning one on turns the other off.
@@ -42,7 +42,7 @@ Choose one on the **Settings** tab, under Dispositions, before a session starts.
 - **Manual** has no voicemail detection. After each call it waits until you mark a result, then dials the next lead. On a phone, use the keypad. The keys are listed on the **Settings** tab.
 
 ## Dispositions
-On the **Settings** tab, turn results on or off and add up to 12 of your own. Each one says what happens to the lead: finished, try again another day, or call back list. Do not call always stays on. Deleting one keeps it on past calls and in Reports. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
+On the **Settings** tab, turn results on or off and add up to 12 of your own. Do not call always stays on. Deleting one keeps it on past calls and in Reports. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
 
 In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
@@ -67,7 +67,6 @@ On the dashboard, enter a mobile number on the **Mobile** tab. That phone gets o
 3. Check that you hear ringing, that voicemail is hung up, and that **Hang up and move on** works.
 4. Schedule a session a few minutes ahead and check that it starts by itself.
 
-A number is not called twice within 20 hours, so use different test phones for a second run.
 
 ## Lead list
 A CSV file whose first row has headings. Only `phone` is required.
@@ -80,7 +79,7 @@ A CSV file whose first row has headings. Only `phone` is required.
 | `consent` | `yes` only if this person gave written consent to be autodialed |
 
 ## Optional settings
-Calling hours, tries, ring time, wait times and the time zone can be changed on the **Settings** tab. What you save there is used instead of the values below. The rest are set on your server.
+Calling hours, ring time, wait times and the time zone can be changed on the **Settings** tab. What you save there is used instead of the values below. The rest are set on your server.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -89,7 +88,6 @@ Calling hours, tries, ring time, wait times and the time zone can be changed on 
 | `MY_PHONE` | none | Only for phone mode |
 | `PRESS_KEY_TO_START` | `yes` | Only for phone mode. `no` starts as soon as your line answers. Only use it with an auto-answer softphone that has no voicemail, or leads could be connected to your voicemail |
 | `CALL_HOUR_START`, `CALL_HOUR_END` | `9`, `20` | Hours in the lead's time zone. Cannot go outside 8 to 21 |
-| `MAX_ATTEMPTS` | `3` | Tries per lead, on different days |
 | `RING_SECONDS` | `25` | How long a lead rings. Twilio adds about 5 seconds |
 | `WRAP_SECONDS` | `4` | Time to press a result key after a conversation |
 | `TIMEZONE` | `America/New_York` | Times shown on the dashboard |

@@ -80,7 +80,7 @@ def test_cells_dnc_and_repeat_calls(fresh):
     fresh.types["+12125550111"] = "mobile"; s = begin()
     assert "+12125550112" in nxt(s)
     assert a.one("select reason from leads where phone='+12125550111'")["reason"] == "cell phone, no consent"
-    after(s, DialCallStatus="busy"); assert "No more leads" in nxt(s)   # same number not redialed same day
+    after(s, DialCallStatus="busy"); assert "No more leads" in nxt(s)   # once per session
     fresh.types["+12125550113"] = "mobile"
     assert a.next_lead(upload("phone,consent\n2125550113,yes\n"))[0]
     a.block("+12125550114"); assert not a.next_lead(upload("phone\n2125550114\n"))[0]
@@ -285,7 +285,7 @@ def test_blocking_still_works_without_its_section(fresh):
 def clean_settings():
     yield
     a.q("delete from kv"); a.load_settings()
-GOOD = dict(hour_start="8", hour_end="18", attempts="2", ring="20", wrap="9", again="45", tz="America/Chicago")
+GOOD = dict(hour_start="8", hour_end="18", ring="20", wrap="9", again="45", tz="America/Chicago")
 
 def test_settings_save_apply_and_reset(fresh, computer, clean_settings):
     before = a.settings(); post = lambda **k: web.post("/settings", data=k, follow_redirects=True, **AUTH).text
@@ -294,13 +294,9 @@ def test_settings_save_apply_and_reset(fresh, computer, clean_settings):
     a.load_settings(); assert a.settings() == want                                  # survives a restart
     s = begin(); assert 'timeout="20"' in nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress")
     assert 'length="9"' in after(s, DialCallStatus="completed", DialCallDuration="30")
-    for bad in (dict(hour_start="7"), dict(hour_end="22"), dict(hour_start="18"), dict(ring="5"), dict(attempts="0"), dict(wrap="x"), dict(again="1"), dict(tz="Mars")):
+    for bad in (dict(hour_start="7"), dict(hour_end="22"), dict(hour_start="18"), dict(ring="5"), dict(wrap="x"), dict(again="1"), dict(tz="Mars")):
         assert "Not saved" in post(**(GOOD | bad)) and a.settings() == want
     a.set_kv("mode", "manual"); post(reset="1"); assert a.settings() == before and a.dial_mode() == "manual"
-
-def test_fewer_tries(fresh, clean_settings):
-    web.post("/settings", data=GOOD | {"attempts": "1"}, **AUTH); s = begin(); nxt(s); after(s, DialCallStatus="no-answer")
-    assert a.one("select status from leads where phone='+12125550111'")["status"] == "done"
 
 def test_first_and_last_dial(monkeypatch):
     tz = ZoneInfo("America/New_York"); t = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=tz).timestamp()
@@ -325,13 +321,12 @@ def test_custom_disposition_everywhere(fresh, computer):
     web.post(f"/calls/{c}/result", data={"result": "nonsense"}, **AUTH); assert "Dial" not in nxt(s)
     web.post(f"/calls/{c}/result", data={"result": "Booked Demo"}, **AUTH); assert "+12125550112" in nxt(s)
     st = lambda p: a.one("select status from leads where phone=?", p)["status"]; assert st("+12125550111") == "done"
-    web.post(f"/calls/{last()['id']}/result", data={"result": "gatekeeper"}, **AUTH); assert st("+12125550112") == "retry"
+    web.post(f"/calls/{last()['id']}/result", data={"result": "gatekeeper"}, **AUTH); assert st("+12125550112") == "done"
     x = web.get("/report?view=day", **AUTH).text; assert "Booked Demo" in x and "Gatekeeper" in x
     disp("/delete", name="Booked Demo"); assert "Booked Demo" in web.get("/report?view=day", **AUTH).text and "Booked Demo" not in a.results()
 
 def test_disposition_rules():
     for bad in ("", "Interested", "BUSY", "dials", "<b>x</b>", "x" * 31, "_x"): assert "Not added" in disp(name=bad, then="done"), bad
-    assert "Not added" in disp(name="Fine", then="dnc")
     disp(name="Fine", then="done"); assert "Not added" in disp(name="fine", then="done")
     disp("/toggle", name="do not call"); assert "do not call" in a.results()
     disp("/delete", name="interested"); assert "interested" in a.results()
@@ -424,3 +419,37 @@ def test_campaigns_upgrade_old_database():
     con.execute("insert into schedules(list_id,days,at,tz) values(?,'01234','09:00','America/New_York')", (lid,)); con.commit(); con.close()
     a.init_db(); a.init_db(); x = web.get("/", **AUTH).text; assert "<h3>L</h3>" in x and "Calls all of them" in x
     s = go(a.one("select id from schedules")["id"]); assert "+12125550111" in nxt(s)
+
+def test_any_past_result_can_be_called_again():
+    lid = upload(FIVE); cid = new_camp(list_id=lid); results = ["interested", "not interested", "voicemail", "call back", "failed"]
+    for round_ in range(5):                                       # same day, over and over
+        s = go(cid)
+        for want, res in zip("01234", results):
+            assert f"+1212555013{want}" in nxt(s)
+            if res == "failed": after(s, DialCallStatus="failed")
+            else: web.post(f"/calls/{last()['id']}/result", data={"result": res}, **AUTH); after(s, DialCallStatus="completed", DialCallDuration="5")
+        assert "No more leads" in nxt(s)                           # each person once per session
+    assert len(dialed()) == 25
+
+def test_least_recently_called_go_first():
+    cid = new_camp(list_id=upload(FIVE), max_leads="2")
+    for _ in range(4):
+        s = go(cid)
+        for _ in range(2): nxt(s); after(s, DialCallStatus="no-answer")
+        nxt(s)
+    assert dialed() == list("01234012")
+
+def test_requests_hours_and_consent_still_respected(fresh, monkeypatch):
+    fresh.types["+12125550131"] = "mobile"; cid = new_camp(list_id=upload(FIVE)); a.block("+12125550130")
+    s = go(cid); assert "+12125550132" in nxt(s); web.post(f"/calls/{last()['id']}/result", data={"result": "do not call"}, **AUTH); after(s, DialCallStatus="completed", DialCallDuration="5")
+    for _ in range(2): nxt(s); after(s, DialCallStatus="busy")
+    nxt(s); s = go(cid); assert "+12125550133" in nxt(s); after(s, DialCallStatus="busy")
+    monkeypatch.setattr(a, "hours_ok", lambda st, now=None: False); assert "outside calling hours" in nxt(s)
+    assert "plus 3 that cannot be called" in web.get("/", **AUTH).text
+
+def test_three_a_day_where_the_state_limits_it():
+    cid = new_camp(list_id=upload("phone,state\n2125550150,FL\n2125550151,NY\n"))
+    for n in range(5):
+        s = go(cid)
+        while "Dial" in nxt(s): after(s, DialCallStatus="busy")
+    assert dialed().count("0") == 3 and dialed().count("1") == 5

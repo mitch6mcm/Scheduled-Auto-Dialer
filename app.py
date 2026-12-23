@@ -34,7 +34,6 @@ SID, TOKEN = E("TWILIO_ACCOUNT_SID", "").strip(), E("TWILIO_AUTH_TOKEN", "").str
 FROM, MY_PHONE = norm_phone(E("TWILIO_NUMBER")), norm_phone(E("MY_PHONE"))
 PASSWORD = E("DASHBOARD_PASSWORD", "")
 HOUR_START, HOUR_END = max(8, int(E("CALL_HOUR_START", "9"))), min(21, int(E("CALL_HOUR_END", "20")))
-MAX_ATTEMPTS = int(E("MAX_ATTEMPTS", "3"))
 RING_SECONDS = int(E("RING_SECONDS", "25"))
 WRAP_SECONDS = int(E("WRAP_SECONDS", "4"))
 SKIP_CELLS = E("SKIP_CELLS_WITHOUT_CONSENT", "yes").lower() != "no"
@@ -43,7 +42,10 @@ PRESS_TO_START = not ON_COMPUTER and E("PRESS_KEY_TO_START", "yes").lower() != "
 ME = "dialer"                 # name the headset page registers under
 DEFAULT_TZ = E("TIMEZONE", "America/New_York")
 DATA_DIR = E("DATA_DIR", ".")
-REDIAL_GAP = 20 * 3600        # never call the same number twice within 20 hours
+# Past results never stop a lead from being called again. Only these do: a do-not-call request, and a number that was
+# ruled out (cell phone without consent, invalid, or your own).
+CALLABLE = "(status!='dnc' and (status!='skipped' or reason='failed'))"
+DAILY_CAP, CAP_STATES = 3, ("FL", "MD", "OK")     # these states limit sales calls to 3 in 24 hours to the same person
 MY_TRIES = 15 if ON_COMPUTER else 3   # about 5 minutes of trying to reach the headset page
 LIVE = ("calling_you", "active", "retrying")
 
@@ -158,8 +160,7 @@ def set_kv(k, v):
 ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"]
 RING_AGAIN, HUNG_UP_AGAIN = 30, 0     # seconds before calling your mobile back: not picked up / hung up mid-session
 # name: (variable, lowest, highest). Under 15 seconds of ringing is not allowed for US telemarketing calls.
-LIMITS = {"hour_start": ("HOUR_START", 8, 20), "hour_end": ("HOUR_END", 9, 21), "attempts": ("MAX_ATTEMPTS", 1, 10),
-          "ring": ("RING_SECONDS", 15, 60), "wrap": ("WRAP_SECONDS", 1, 60), "again": ("RING_AGAIN", 10, 600)}
+LIMITS = {"hour_start": ("HOUR_START", 8, 20), "hour_end": ("HOUR_END", 9, 21), "ring": ("RING_SECONDS", 15, 60), "wrap": ("WRAP_SECONDS", 1, 60), "again": ("RING_AGAIN", 10, 600)}
 SERVER_VALUES = {v: globals()[v] for v, _, _ in LIMITS.values()} | {"DEFAULT_TZ": DEFAULT_TZ}
 
 
@@ -200,11 +201,21 @@ def who_sql(list_id, campaign=0):
     return "list_id=?", list_id
 
 
-def leads_left(list_id, campaign=0):
+def lead_queue(list_id, campaign=0, session=0):
+    """Everyone still to call in this session: never called first, then whoever was called longest ago."""
     where, arg = who_sql(list_id, campaign)
-    return any(hours_ok(l["state"]) for l in q(f"""select state from leads l where {where} and status in ('new','retry')
-        and phone not in (select phone from dnc) and phone not in (select phone from calls where at>? and outcome!='failed')""",
-        arg, time.time() - REDIAL_GAP))
+    return q(f"""select * from leads where {where} and {CALLABLE} and phone not in (select phone from dnc)
+        and phone not in (select phone from calls where session_id=?)
+        order by coalesce((select max(at) from calls c where c.phone=leads.phone), 0), id""", arg, session)
+
+
+def capped(l):
+    return l["state"] in CAP_STATES and one("select count(*) n from calls where phone=? and at>? and outcome!='failed'",
+                                            l["phone"], time.time() - 86400)["n"] >= DAILY_CAP
+
+
+def leads_left(s):
+    return any(hours_ok(l["state"]) and not capped(l) for l in lead_queue(s["list_id"], s["campaign_id"], s["id"]))
 
 
 def reached_limit(s):
@@ -240,23 +251,21 @@ def send_email(subject, body):
 
 
 MODES = {"auto": "Autopilot", "manual": "Manual"}
-THEN = {"done": "Finished, do not call again", "retry": "Try again another day", "callback": "Put on the call back list", "dnc": "Never call again"}
-BUILT_IN = [("interested", "done", "1"), ("not interested", "done", "4"), ("call back", "callback", "2"),
-            ("voicemail", "retry", "3"), ("no answer", "retry", "5"), ("do not call", "dnc", "9")]
+BUILT_IN = [("interested", "1"), ("not interested", "4"), ("call back", "2"), ("voicemail", "3"), ("no answer", "5"), ("do not call", "9")]
 CONVERSATION = 60             # seconds: an answered call this long is marked as a conversation
 AUTOMATIC = [("conversation", "Conversation"), ("answered", "Answered"), ("busy", "Busy"), ("you skipped", "Skipped by you"), ("dialing", "In progress")]
-RESERVED = {n for n, _, _ in BUILT_IN} | {n for n, _ in AUTOMATIC} | {"failed", "dials", "first", "last"}
+RESERVED = {n for n, _ in BUILT_IN} | {n for n, _ in AUTOMATIC} | {"failed", "dials", "first", "last"}
 MAX_CUSTOM = 12
 
 
 def dispositions():
     """Every result you can give a call, in order. Phone keys: the standard ones are fixed, yours take the free digits."""
     off, own = json.loads(get_kv("disp_off") or "[]"), json.loads(get_kv("disp_own") or "[]")
-    out = [dict(name=n, then=t, key=k, on=n not in off or n == "do not call", own=False) for n, t, k in BUILT_IN]
+    out = [dict(name=n, key=k, on=n not in off or n == "do not call", own=False) for n, k in BUILT_IN]
     free = [d for d in "123456780" if d not in [x["key"] for x in out if x["on"]]]
     for d in own:
         on = d["name"] not in off
-        out.append(dict(name=d["name"], then=d["then"], key=free.pop(0) if on and free else "", on=on, own=True))
+        out.append(dict(name=d["name"], key=free.pop(0) if on and free else "", on=on, own=True))
     return [d | {"key": d["key"] if d["on"] else ""} for d in out]
 
 
@@ -299,7 +308,7 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
 
 def ring_me(sid):
     s, phone = one("select * from sessions where id=?", sid), backup_phone()
-    if phone and s["tries"] and time.time() > s["start_at"] and (reached_limit(s) or not leads_left(s["list_id"], s["campaign_id"])):
+    if phone and s["tries"] and time.time() > s["start_at"] and (reached_limit(s) or not leads_left(s)):
         return end_session(sid, "done", "No leads left that can be called right now.")
     via = "computer" if ON_COMPUTER else "phone"
     if phone and (s["force_phone"] or time.time() - headset_seen > 90):
@@ -359,18 +368,15 @@ def line_type(lead):
     return kind
 
 
-def next_lead(list_id, campaign=0, max_lookups=4):
+def next_lead(list_id, campaign=0, session=0, max_lookups=4):
     """Returns (lead, None), or (None, reason). Reason 'more' means ask again."""
-    lookups = later = recent = 0
+    lookups = later = over = 0
     skip = lambda l, why: q("update leads set status='skipped', reason=? where id=?", why, l["id"])
-    where, arg = who_sql(list_id, campaign)
-    for l in q(f"select * from leads where {where} and status in ('new','retry') order by status='retry', id", arg):
-        if one("select 1 from dnc where phone=?", l["phone"]):
-            skip(l, "do not call"); continue
+    for l in lead_queue(list_id, campaign, session):
         if l["phone"] in (MY_PHONE, FROM, backup_phone()):
             skip(l, "your own number"); continue
-        if one("select 1 from calls where phone=? and at>? and outcome!='failed'", l["phone"], time.time() - REDIAL_GAP):
-            recent += 1; continue
+        if capped(l):
+            over += 1; continue
         if not hours_ok(l["state"]):
             later += 1; continue
         if SKIP_CELLS and not l["consent"]:
@@ -386,8 +392,8 @@ def next_lead(list_id, campaign=0, max_lookups=4):
     why = "No more leads to call."
     if later:
         why += f" {later} are outside calling hours right now."
-    if recent:
-        why += f" {recent} were already called in the last day."
+    if over:
+        why += f" {over} reached their state's limit of {DAILY_CAP} calls in 24 hours."
     return None, why
 
 
@@ -497,7 +503,7 @@ def next_call():
             end_session(s["id"], "done", why)
             return bye(why)
         try:
-            lead, why = next_lead(s["list_id"], s["campaign_id"])
+            lead, why = next_lead(s["list_id"], s["campaign_id"], s["id"])
         except Exception as e:
             log.exception("lookup failed")
             end_session(s["id"], "cancelled", f"Could not check line types: {getattr(e, 'msg', e)}", alert=True)
@@ -528,12 +534,7 @@ def set_outcome(cid, outcome):
     lead = one("select * from leads where id=?", c["lead_id"])
     if not lead or lead["status"] in ("dnc", "skipped"):
         return
-    if outcome in ("voicemail", "no answer", "busy", "you skipped"):
-        status = "retry" if lead["attempts"] < MAX_ATTEMPTS else "done"
-    else:
-        status = next((d["then"] for d in dispositions() if d["name"] == outcome), "skipped" if outcome == "failed" else "done")
-        if status == "retry" and lead["attempts"] >= MAX_ATTEMPTS:
-            status = "done"
+    status = {"call back": "callback", "do not call": "dnc", "failed": "skipped"}.get(outcome, "done")     # for display only
     q("update leads set status=?, reason=? where id=?", status, outcome, lead["id"])
 
 
@@ -765,15 +766,15 @@ def home():
         out = []
         for c in q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id order by s.id desc"):
             where, arg = who_sql(c["list_id"], c["id"])
-            n = one(f"select count(*) total, sum(status in ('new','retry')) todo from leads where {where}", arg)
+            n = one(f"select count(*) total, sum({CALLABLE}) todo from leads where {where}", arg)
             out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "title": c["name"] or c["list_name"],
                                   "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
         return out
-    lists = q("""select l.*, count(d.id) total, sum(d.status in ('new','retry')) todo, sum(d.status='skipped') skipped,
+    lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         campaigns=campaigns(),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), then=THEN, set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
@@ -903,7 +904,7 @@ def save_settings():
         q("delete from kv where k like 'set!_%' escape '!'")
         load_settings()
         return back("Settings are back to their defaults.")
-    names = {"hour_start": "Start calling", "hour_end": "Stop calling", "attempts": "Tries per lead", "ring": "Ring each lead for",
+    names = {"hour_start": "Start calling", "hour_end": "Stop calling", "ring": "Ring each lead for",
              "wrap": "Time to mark a result", "again": "Wait before calling your mobile again"}
     for k, (_, low, high) in LIMITS.items():
         v = f.get(k, "").strip()
@@ -938,17 +939,15 @@ def disposition_named(name):
 
 @app.post("/dispositions")
 def add_disposition():
-    name, then = " ".join(request.form.get("name", "").split()), request.form.get("then")
+    name = " ".join(request.form.get("name", "").split())
     own = json.loads(get_kv("disp_own") or "[]")
     if not re.fullmatch(r"[^\W_][\w &'/,.\-]{0,29}", name):
         return back("Not added. Use up to 30 letters, numbers and spaces for the name.")
     if name.lower() in RESERVED | {d["name"].lower() for d in own}:
         return back(f"Not added. {label(name)} is already used.")
-    if then not in ("done", "retry", "callback"):
-        return back("Not added. Pick what happens next.")
     if len(own) >= MAX_CUSTOM:
         return back(f"Not added. You can have up to {MAX_CUSTOM} of your own. Delete one first.")
-    set_kv("disp_own", json.dumps(own + [{"name": name, "then": then}]))
+    set_kv("disp_own", json.dumps(own + [{"name": name}]))
     return back(f"{label(name)} added.")
 
 
@@ -1251,7 +1250,7 @@ def pick_contacts():
     """Add contacts to a campaign of picked people (or start one), or take them out."""
     f = request.form
     ids = {int(x) for x in f.get("ids", "").split(",") if x.isdigit()}
-    rows = [r for r in q("select id, status from leads") if r["id"] in ids]
+    rows = [r for r in q("select id, status, reason from leads") if r["id"] in ids]
     if not rows:
         return back("Tick at least one contact first.")
     with lock:
@@ -1268,11 +1267,9 @@ def pick_contacts():
             return back("Give the new campaign a name.")
         cid = c["id"] if c else q("insert into schedules(name,list_id,days,at,tz,picked) values(?,0,'','09:00',?,1)", name, DEFAULT_TZ)
         many("insert or ignore into campaign_leads values(?,?)", [(cid, r["id"]) for r in rows])
-        # picking someone means you want to call them, even if they were finished before
-        many("update leads set status='new', reason='', attempts=0 where id=?", [(r["id"],) for r in rows if r["status"] in ("done", "callback")])
-    blocked = sum(r["status"] in ("dnc", "skipped") for r in rows)
+    blocked = sum(r["status"] == "dnc" or (r["status"] == "skipped" and r["reason"] != "failed") for r in rows)
     return back(f"Added {plural(len(rows))} to {name}." + ("" if c else " Open Campaigns to start it or give it a time.")
-                + (f" {blocked} of them will not be called, because they are blocked or were skipped." if blocked else ""))
+                + (f" {blocked} of them will not be called, because they asked not to be called or their number was ruled out." if blocked else ""))
 
 
 def plural(n):
