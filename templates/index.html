@@ -17,7 +17,6 @@
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
 <div data-view="campaigns"><h1>Campaigns</h1>
 {% if computer %}<section id="state" hidden></section>{% endif %}
-<div id="live">{% include 'live.html' %}</div>
 <div id="next">{% include 'next.html' %}</div>
 <section><h2>Scheduled campaigns</h2>{% if campaigns %}{% for c in campaigns %}<article class="camp"><div class="row between"><div><h3 id="camp{{ c.id }}">{{ c.title }}</h3>
 <p>{{ 'Contacts you picked' if c.picked else 'List: ' ~ c.list_name }}. {{ c.todo }} lead{{ '' if c.todo == 1 else 's' }}{% if c.total > c.todo %}, plus {{ c.total - c.todo }} that cannot be called{% endif %}. {% if c.fresh %}Only people not called before: {{ c.new }} left. {% endif %}{% if c.max_leads %}Calls up to {{ c.max_leads }} each session.{% elif not c.fresh %}Calls all of them.{% endif %}</p>
@@ -26,6 +25,7 @@
 <details><summary>Edit</summary>{{ campaign_form(c) }}</details>{% if c.picked %}<p><a href="#leads" data-list="c{{ c.id }}">See or remove its contacts</a></p>{% endif %}</article>{% endfor %}{% else %}<p>No campaigns yet.</p>{% endif %}</section>
 <section><h2>New campaign</h2>{% if lists %}<p>Calls people from a lead list. To choose people one by one, <a href="#leads" data-list="">tick them under Contacts</a>.</p>{{ campaign_form(none) }}
 <p>{{ 'Your audio connects about a minute early.' if computer else 'Your phone rings about a minute early.' }}</p>{% else %}<p><a href="#leads">Upload a lead list</a> first.</p>{% endif %}</section>
+<div id="live">{% include 'live.html' %}</div>
 <div id="recent">{% include 'recent.html' %}</div>
 {% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: {% for d in disps if d.key %}<b>{{ d.key }}</b> {{ d.name }}{{ ', ' if not loop.last }}{% endfor %}. In Autopilot, press nothing and it dials the next lead. In Manual, it waits for a key.</p></section>{% endif %}</div>
 <div data-view="leads" hidden><h1>Leads</h1>
