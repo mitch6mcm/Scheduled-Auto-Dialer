@@ -49,7 +49,7 @@
 ('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
 ('manual','Manual','No voicemail detection. After each call you mark the result, and that dials the next lead.')] %}
 <div><div class="row between"><b id="m{{ k }}">{{ name }}</b><form method="post" action="/mode/{{ k }}"><button role="switch" aria-labelledby="m{{ k }}" aria-checked="{{ 'true' if mode == k else 'false' }}" class="switch"><span></span>{{ 'On' if mode == k else 'Off' }}</button></form></div><p>{{ text }}</p></div>{% endfor %}</div></section>
-<section><h2>Results you can pick after a call</h2><p>Turn off the ones you do not use, or add your own.</p>
+<section><h2>Manual: results you can pick after a call</h2><p>Turn off the ones you do not use, or add your own. You can also pick these in Autopilot, but you do not have to.</p>
 <div class="scroll"><table class="disp"><tr><th>Disposition</th><th>What happens to the lead</th><th>Phone key</th><th></th><th></th></tr>
 {% for d in disps %}<tr><td><b id="d{{ loop.index }}">{{ d.name|label }}</b></td><td>{{ then[d.then] }}</td><td>{{ d.key or ('None left' if d.on else '') }}</td>
 <td>{% if d.name == 'do not call' %}Always on{% else %}<form method="post" action="/dispositions/toggle"><input type="hidden" name="name" value="{{ d.name }}"><button role="switch" aria-labelledby="d{{ loop.index }}" aria-checked="{{ 'true' if d.on else 'false' }}" class="switch"><span></span>{{ 'On' if d.on else 'Off' }}</button></form>{% endif %}</td>
@@ -57,7 +57,7 @@
 <form method="post" action="/dispositions" class="adddisp"><div><label for="dn">Add your own</label><input id="dn" name="name" maxlength="30" required placeholder="Booked meeting"></div>
 <div><label for="dt">What happens to the lead</label><select id="dt" name="then">{% for k in ('done', 'retry', 'callback') %}<option value="{{ k }}">{{ then[k] }}</option>{% endfor %}</select></div><button class="go">Add</button></form>
 </section>
-<section><h2>Marked by itself in Autopilot</h2><p>You do not have to click anything for these. If you pick a result yourself, yours is kept instead.</p>
+<section><h2>Autopilot: results marked by themselves</h2><p>You do not have to click anything for these. If you pick a result yourself, yours is kept instead.</p>
 <dl class="auto"><div><dt>No answer</dt><dd>It rang and nobody picked up.</dd></div><div><dt>Busy</dt><dd>The line was busy.</dd></div><div><dt>Voicemail</dt><dd>A machine picked up, so it hung up.</dd></div><div><dt>Answered</dt><dd>A person picked up and the call lasted under 1 minute.</dd></div><div><dt>Conversation</dt><dd>A person picked up and the call lasted 1 minute or more.</dd></div></dl></section>
 <h2 class="part">Calls and time</h2>
 <form method="post" action="/settings" class="set">
