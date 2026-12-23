@@ -33,10 +33,15 @@ If the page is not open and Mobile is off, the server keeps trying for about 5 m
 The first time you connect, the app creates an API key named "Dialer headset page" in your Twilio account. To use your own instead, set `TWILIO_API_KEY` and `TWILIO_API_SECRET`.
 
 ## Dialing modes
-Choose one on the **Calls** tab before a session starts. Turning one on turns the other off.
+Choose one on the **Settings** tab, under Dispositions, before a session starts. Turning one on turns the other off.
 
 - **Autopilot** dials the next lead by itself after every call, and hangs up on voicemail.
-- **Manual** has no voicemail detection. After each call it waits until you mark a result, then dials the next lead. On a phone, use the keypad: 1 interested, 2 call back, 3 voicemail, 4 not interested, 5 no answer, 9 do not call.
+- **Manual** has no voicemail detection. After each call it waits until you mark a result, then dials the next lead. On a phone, use the keypad. The keys are listed on the **Settings** tab.
+
+## Dispositions
+On the **Settings** tab, turn results on or off and add up to 12 of your own. Each one says what happens to the lead: finished, try again another day, or call back list. Do not call always stays on. Deleting one keeps it on past calls and in Reports. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
+
+In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
 
 ## Contacts
 **Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.

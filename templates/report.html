@@ -1,6 +1,6 @@
 <div class="row between"><h2>{{ title }}</h2>{% if view != 'all' %}<div class="row"><button type="button" data-back="{{ back + 1 }}">Previous {{ view }}</button>{% if back %}<button type="button" data-back="{{ back - 1 }}">Next {{ view }}</button>{% endif %}</div>{% endif %}</div>
 <p class="big"><b>{{ '{:,}'.format(dials) }}</b> total dial{{ 's' if dials != 1 }}</p>
-{% if view == 'day' and dials %}<dl class="ends"><div><dt>First dial</dt><dd>{{ total.first|timeofday }}</dd></div><div><dt>Last dial</dt><dd>{{ total.last|timeofday }}</dd></div></dl>{% endif %}
+{% if dials %}<dl class="ends"><div><dt>Talked for 1 minute or more</dt><dd>{{ '{:,}'.format(talks) }}</dd></div>{% if view == 'day' %}<div><dt>First dial</dt><dd>{{ total.first|timeofday }}</dd></div><div><dt>Last dial</dt><dd>{{ total.last|timeofday }}</dd></div>{% endif %}</dl>{% endif %}
 {% if failed %}<p>{{ failed }} more did not go through, so {{ 'they are' if failed != 1 else 'it is' }} not counted.</p>{% endif %}
 {% if dials %}<h3>Outcomes</h3><ul class="bars">{% for k, name in cols %}{% set n = total.get(k, 0) %}<li><span>{{ name }}</span><span class="track">{% if n %}<i style="width:{{ (100 * n / top)|round(1) }}%"></i>{% endif %}</span><b>{{ '{:,}'.format(n) }}</b><small>{{ '<1' if n and 100 * n / dials < 0.5 else (100 * n / dials)|round|int }}%</small></li>{% endfor %}</ul>
 <h3>By day</h3><div class="scroll"><table class="nums"><tr><th>Date</th><th>Dials</th><th>First dial</th><th>Last dial</th>{% for k, name in cols %}<th>{{ name }}</th>{% endfor %}</tr>

@@ -1,7 +1,7 @@
 """Scheduled hands-free dialer. Your phone call is the "parent"; each lead is dialed onto it,
 one at a time, so a lead can only ever be ringing while you are on the line.
 Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
-import csv, functools, hmac, io, logging, os, re, smtplib, sqlite3, threading, time
+import csv, functools, hmac, io, json, logging, os, re, smtplib, sqlite3, threading, time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import urlparse
@@ -130,6 +130,8 @@ def init_db():
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
+    con.execute("update calls set outcome='conversation' where outcome='answered' and duration>=?", (CONVERSATION,))   # earlier calls
+    con.commit()
     con.close()
 
 
@@ -221,8 +223,32 @@ def send_email(subject, body):
 
 
 MODES = {"auto": "Autopilot", "manual": "Manual"}
-RESULTS = ("interested", "not interested", "call back", "voicemail", "no answer", "do not call")
-KEYS = {"1": "interested", "2": "call back", "3": "voicemail", "4": "not interested", "5": "no answer", "9": "do not call"}
+THEN = {"done": "Finished, do not call again", "retry": "Try again another day", "callback": "Put on the call back list", "dnc": "Never call again"}
+BUILT_IN = [("interested", "done", "1"), ("not interested", "done", "4"), ("call back", "callback", "2"),
+            ("voicemail", "retry", "3"), ("no answer", "retry", "5"), ("do not call", "dnc", "9")]
+CONVERSATION = 60             # seconds: an answered call this long is marked as a conversation
+AUTOMATIC = [("conversation", "Conversation"), ("answered", "Answered"), ("busy", "Busy"), ("you skipped", "Skipped by you"), ("dialing", "In progress")]
+RESERVED = {n for n, _, _ in BUILT_IN} | {n for n, _ in AUTOMATIC} | {"failed", "dials", "first", "last"}
+MAX_CUSTOM = 12
+
+
+def dispositions():
+    """Every result you can give a call, in order. Phone keys: the standard ones are fixed, yours take the free digits."""
+    off, own = json.loads(get_kv("disp_off") or "[]"), json.loads(get_kv("disp_own") or "[]")
+    out = [dict(name=n, then=t, key=k, on=n not in off or n == "do not call", own=False) for n, t, k in BUILT_IN]
+    free = [d for d in "123456780" if d not in [x["key"] for x in out if x["on"]]]
+    for d in own:
+        on = d["name"] not in off
+        out.append(dict(name=d["name"], then=d["then"], key=free.pop(0) if on and free else "", on=on, own=True))
+    return [d | {"key": d["key"] if d["on"] else ""} for d in out]
+
+
+def results():
+    return [d["name"] for d in dispositions() if d["on"]]
+
+
+def key_prompt():
+    return " ".join(f"{d['key']} {d['name']}." for d in sorted(dispositions(), key=lambda d: (d["key"] == "0", d["key"])) if d["key"])
 
 
 def dial_mode():
@@ -432,7 +458,7 @@ def next_call():
                 n = int(request.args["n"]) if request.args.get("n", "").isdigit() else 0
                 g = Gather(num_digits=1, timeout=5, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
                 if n % 6 == 0:             # say the choices now, then every 30 seconds or so
-                    g.say("Mark this call. 1 interested. 2 call back. 3 voicemail. 4 not interested. 5 no answer. 9 do not call.")
+                    g.say("Mark this call. " + key_prompt())
                 r.append(g)
                 again += f"&n={n + 1}"
             r.redirect(again)
@@ -478,7 +504,9 @@ def set_outcome(cid, outcome):
     if outcome in ("voicemail", "no answer", "busy", "you skipped"):
         status = "retry" if lead["attempts"] < MAX_ATTEMPTS else "done"
     else:
-        status = {"call back": "callback", "do not call": "dnc", "failed": "skipped"}.get(outcome, "done")
+        status = next((d["then"] for d in dispositions() if d["name"] == outcome), "skipped" if outcome == "failed" else "done")
+        if status == "retry" and lead["attempts"] >= MAX_ATTEMPTS:
+            status = "done"
     q("update leads set status=?, reason=? where id=?", status, outcome, lead["id"])
 
 
@@ -500,7 +528,9 @@ def finish_call(cid, status, duration, bridged=False):
     if is_machine(c["amd"]):
         out = "voicemail"
     elif status in ("completed", "answered"):
-        out = "answered" if (c["answered"] or bridged or duration) else "you skipped"
+        out = "you skipped"
+        if c["answered"] or bridged or duration:
+            out = "conversation" if duration >= CONVERSATION else "answered"
     else:
         out = {"busy": "busy", "no-answer": "no answer", "canceled": "you skipped"}.get(status, "failed")
     set_outcome(cid, out)
@@ -526,9 +556,9 @@ def after():
         pass                              # manual waits in next_call; already marked means go straight on
     elif c and s["via"] == "computer" and c["answered"] and c["outcome"] != "voicemail":
         r.pause(length=WRAP_SECONDS)      # time to click a result
-    elif c and c["outcome"] == "answered" and s["via"] != "computer":
+    elif c and c["outcome"] in ("answered", "conversation") and s["via"] != "computer":
         g = Gather(num_digits=1, timeout=WRAP_SECONDS, action=f"/twiml/key?s={s['id']}&c={c['id']}", finish_on_key="")
-        g.say("1 interested. 2 call back. 3 voicemail. 4 not interested. 9 do not call.")
+        g.say(key_prompt())
         r.append(g)
     else:
         r.pause(length=1)
@@ -544,7 +574,7 @@ def key():
         if not s:
             return bye()
         digit, c = request.form.get("Digits"), one("select * from calls where id=?", request.args.get("c", 0))
-        outcome = KEYS.get(digit)
+        outcome = next((d["name"] for d in dispositions() if digit and d["key"] == digit), None)
         if c and outcome:
             mark(c, outcome)
     r = VoiceResponse()
@@ -694,7 +724,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES)
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, modes=MODES, mode=dial_mode())
 
 
 @app.get("/health")
@@ -708,15 +738,23 @@ def home():
                  sum(d.status='callback') callbacks from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         schedules=q("select s.*, l.name from schedules s join lists l on l.id=s.list_id order by s.id desc"),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), mode=dial_mode(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), then=THEN, set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
 
 
-OUTCOMES = [("interested", "Interested"), ("not interested", "Not interested"), ("call back", "Call back"), ("do not call", "Do not call"),
-            ("answered", "Answered, no result"), ("voicemail", "Voicemail"), ("no answer", "No answer"), ("busy", "Busy"),
-            ("you skipped", "Skipped by you"), ("dialing", "In progress")]
+@app.template_filter("label")
+def label(name):
+    return dict(AUTOMATIC).get(name) or (name or "")[:1].upper() + (name or "")[1:]
+
+
+def report_columns(total):
+    """Dispositions that are on, any others that were used in this period (even ones deleted since), then automatic results."""
+    auto = [n for n, _ in AUTOMATIC]
+    names = [d["name"] for d in dispositions() if d["on"] or total.get(d["name"])]
+    names += sorted(k for k in total if k not in names + auto + ["dials", "first", "last"])
+    return [(n, label(n)) for n in names + [a for a in auto if a != "dialing" or total.get(a)]]
 
 
 def period(view, back_by, today):
@@ -742,25 +780,26 @@ def report():
     tz = ZoneInfo(DEFAULT_TZ)
     if view == "all":
         back_by, title = 0, "All time"
-        rows = q("select at, outcome from calls")
+        rows = q("select at, outcome, duration from calls")
     else:
         a, b, title = period(view, back_by, datetime.now(tz).date())
         stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
-        rows = q("select at, outcome from calls where at>=? and at<?", stamp(a), stamp(b))
-    known, days, total, failed = {k for k, _ in OUTCOMES}, {}, {}, 0
+        rows = q("select at, outcome, duration from calls where at>=? and at<?", stamp(a), stamp(b))
+    days, total, failed, talks = {}, {}, 0, 0
     for r in rows:
         if r["outcome"] == "failed":      # never went through, so not a dial
             failed += 1
             continue
-        k = r["outcome"] if r["outcome"] in known else "answered"
+        k = r["outcome"]
+        talks += r["duration"] >= CONVERSATION and k != "voicemail"      # whatever result was marked
         day = days.setdefault(datetime.fromtimestamp(r["at"], tz).date(), {})
         for box in (day, total):
             box[k] = box.get(k, 0) + 1
             box["dials"] = box.get("dials", 0) + 1
             box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
-    cols = [(k, n) for k, n in OUTCOMES if k != "dialing" or total.get(k)]
+    cols = report_columns(total)
     table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d]) for d in sorted(days, reverse=True)]
-    return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed,
+    return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks,
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
 
 
@@ -842,6 +881,47 @@ def switch_mode(name):
     set_kv("mode", new)
     s = live_session()
     return back(f"{MODES[new]} is on." + (f" The session running now stays on {MODES[s['mode']]}." if s and s["mode"] != new else ""))
+
+
+def disposition_named(name):
+    return next((d for d in dispositions() if d["name"] == name), None)
+
+
+@app.post("/dispositions")
+def add_disposition():
+    name, then = " ".join(request.form.get("name", "").split()), request.form.get("then")
+    own = json.loads(get_kv("disp_own") or "[]")
+    if not re.fullmatch(r"[^\W_][\w &'/,.\-]{0,29}", name):
+        return back("Not added. Use up to 30 letters, numbers and spaces for the name.")
+    if name.lower() in RESERVED | {d["name"].lower() for d in own}:
+        return back(f"Not added. {label(name)} is already used.")
+    if then not in ("done", "retry", "callback"):
+        return back("Not added. Pick what happens next.")
+    if len(own) >= MAX_CUSTOM:
+        return back(f"Not added. You can have up to {MAX_CUSTOM} of your own. Delete one first.")
+    set_kv("disp_own", json.dumps(own + [{"name": name, "then": then}]))
+    return back(f"{label(name)} added.")
+
+
+@app.post("/dispositions/<action>")
+def change_disposition(action):
+    name = request.form.get("name", "")
+    d = disposition_named(name)
+    off = json.loads(get_kv("disp_off") or "[]")
+    if not d or action not in ("toggle", "delete"):
+        return back("That disposition no longer exists.")
+    if d["on"] and len([x for x in dispositions() if x["on"] and x["name"] != "do not call"]) == 1 and name != "do not call":
+        return back("Keep at least one besides Do not call, so there is a way to mark a normal call.")
+    if action == "delete":
+        if not d["own"]:
+            return back("Standard dispositions can be turned off, but not deleted.")
+        set_kv("disp_own", json.dumps([x for x in json.loads(get_kv("disp_own")) if x["name"] != name]))
+        set_kv("disp_off", json.dumps([x for x in off if x != name]))
+        return back(f"{label(name)} deleted. Past calls keep it.")
+    if name == "do not call":
+        return back("Do not call has to stay on, so you can always honor that request.")
+    set_kv("disp_off", json.dumps([x for x in off if x != name] if not d["on"] else off + [name]))
+    return back()
 
 
 # ---------- accountability settings ----------
@@ -947,7 +1027,7 @@ def headset_state():
                where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None
     wait = max(0, int(s["start_at"] - time.time())) if s else 0
     return render_template("headset_state.html", s=s, c=c, wait=wait, need=unmarked(s, c), modes=MODES,
-        results=RESULTS + (("busy",) if c and c["outcome"] == "busy" else ()),
+        results=(names := results()) + [x for x in ("busy", "no answer") if c and c["outcome"] == x and x not in names],
         last=None if s else one("select * from sessions order by id desc limit 1"))
 
 
@@ -964,7 +1044,7 @@ def hang_up_lead(i):
 @app.post("/calls/<int:i>/result")
 def call_result(i):
     c, out = one("select * from calls where id=?", i), request.form.get("result")
-    if c and out in RESULTS + ("busy",):
+    if c and out in results() + ["busy", "no answer"]:
         with lock:
             mark(c, out)
     return "", 204

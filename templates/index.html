@@ -6,10 +6,6 @@
 <div data-view="calls"><h1>Calls</h1>
 {% if computer %}<section id="state" hidden></section>{% endif %}
 <div id="live">{% include 'live.html' %}</div>
-<section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
-('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
-('manual','Manual','No voicemail detection. After each call you mark the result, and that dials the next lead.')] %}
-<div><div class="row between"><b id="m{{ k }}">{{ name }}</b><form method="post" action="/mode/{{ k }}"><button role="switch" aria-labelledby="m{{ k }}" aria-checked="{{ 'true' if mode == k else 'false' }}" class="switch"><span></span>{{ 'On' if mode == k else 'Off' }}</button></form></div><p>{{ text }}</p></div>{% endfor %}</div></section>
 <section><h2>Schedules</h2>{% if schedules %}<div class="scroll"><table>{% for s in schedules %}<tr><td>{{ s.name }}</td><td>{{ s.at|clock }} <small>{{ s.tz }}</small></td><td>{% if s.date %}Once, {{ s.date }}{% else %}{% for d in s.days %}{{ days[d|int] }} {% endfor %}{% endif %}</td><td>{{ 'On' if s.enabled else 'Off' }}</td><td><div class="row"><form method="post" action="/schedules/{{ s.id }}/toggle"><button>Turn {{ 'off' if s.enabled else 'on' }}</button></form><form method="post" action="/schedules/{{ s.id }}/delete"><button class="stop">Delete</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<p>No schedules yet.</p>{% endif %}</section>
 <section><h2>Schedule a session</h2>
 {% if lists %}<form method="post" action="/schedules"><label for="l">Lead list</label><select id="l" name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select>
@@ -19,7 +15,7 @@
 <label for="d">Or run once on this date (ignores the days above)</label><input id="d" type="date" name="date"><button class="go">Save schedule</button></form>
 <p>{{ 'Your audio connects about a minute early.' if computer else 'Your phone rings about a minute early.' }}</p>{% else %}<p><a href="#leads">Upload a lead list</a> first.</p>{% endif %}</section>
 <div id="recent">{% include 'recent.html' %}</div>
-{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: <b>1</b> interested, <b>2</b> call back, <b>3</b> voicemail, <b>4</b> not interested, <b>5</b> no answer, <b>9</b> do not call. In Autopilot, press nothing and it dials the next lead. In Manual, it waits for a key.</p></section>{% endif %}</div>
+{% if not computer %}<section><h2>Keys on your phone</h2><p><b>*</b> hang up on this lead and move on</p><p>After you talk to someone: {% for d in disps if d.key %}<b>{{ d.key }}</b> {{ d.name }}{{ ', ' if not loop.last }}{% endfor %}. In Autopilot, press nothing and it dials the next lead. In Manual, it waits for a key.</p></section>{% endif %}</div>
 <div data-view="leads" hidden><h1>Leads</h1>
 <section><h2>Lead lists</h2>{% if lists %}<div class="scroll"><table><tr><th>List</th><th>Leads</th><th>Left to call</th><th>Call backs</th><th>Skipped</th><th></th></tr>{% for l in lists %}<tr><td><a href="#leads" data-list="{{ l.id }}">{{ l.name }}</a></td><td>{{ l.total }}</td><td>{{ l.todo or 0 }}</td><td>{{ l.callbacks or 0 }}</td><td>{{ l.skipped or 0 }}</td><td><div class="row"><form method="post" action="/lists/{{ l.id }}/start"><button>Start now</button></form><form method="post" action="/lists/{{ l.id }}/delete" onsubmit="return confirm('Delete this list and its schedules?')"><button class="stop">Delete</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<p>No lists yet.</p>{% endif %}
 <p>Leads are called from {{ hours[0] }} to {{ hours[1] }} in their own time zone. <a href="#settings">Change hours</a>. {% if skip_cells %}Cell phones are skipped unless the consent column says yes.{% else %}Cell phones are being called without a consent check.{% endif %}</p></section>
@@ -47,7 +43,23 @@
 <label for="spk">Speaker: what you hear</label><select id="spk"><option value="default">System default</option></select>
 <div class="row"><button type="button" id="beep">Play test sound</button><p id="amsg" role="status">Connect audio to see all your devices. Your choices are remembered on this computer.</p></div></section>
 <p class="tip">You can use the other sections without disconnecting. Closing this tab disconnects. It reconnects by itself when you open the page again in this browser. Keep the window visible and your computer plugged in and awake. Your microphone is live to prospects as soon as they answer.</p></div>
-<h2 class="part">Calls and time</h2>{% endif %}
+{% endif %}
+<h2 class="part">Dispositions</h2>
+<section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
+('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
+('manual','Manual','No voicemail detection. After each call you mark the result, and that dials the next lead.')] %}
+<div><div class="row between"><b id="m{{ k }}">{{ name }}</b><form method="post" action="/mode/{{ k }}"><button role="switch" aria-labelledby="m{{ k }}" aria-checked="{{ 'true' if mode == k else 'false' }}" class="switch"><span></span>{{ 'On' if mode == k else 'Off' }}</button></form></div><p>{{ text }}</p></div>{% endfor %}</div></section>
+<section><h2>Results you can pick after a call</h2><p>Turn off the ones you do not use, or add your own.</p>
+<div class="scroll"><table class="disp"><tr><th>Disposition</th><th>What happens to the lead</th><th>Phone key</th><th></th><th></th></tr>
+{% for d in disps %}<tr><td><b id="d{{ loop.index }}">{{ d.name|label }}</b></td><td>{{ then[d.then] }}</td><td>{{ d.key or ('None left' if d.on else '') }}</td>
+<td>{% if d.name == 'do not call' %}Always on{% else %}<form method="post" action="/dispositions/toggle"><input type="hidden" name="name" value="{{ d.name }}"><button role="switch" aria-labelledby="d{{ loop.index }}" aria-checked="{{ 'true' if d.on else 'false' }}" class="switch"><span></span>{{ 'On' if d.on else 'Off' }}</button></form>{% endif %}</td>
+<td>{% if d.own %}<form method="post" action="/dispositions/delete" onsubmit="return confirm('Delete this disposition? Past calls keep it.')"><input type="hidden" name="name" value="{{ d.name }}"><button class="link">Delete</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
+<form method="post" action="/dispositions" class="adddisp"><div><label for="dn">Add your own</label><input id="dn" name="name" maxlength="30" required placeholder="Booked meeting"></div>
+<div><label for="dt">What happens to the lead</label><select id="dt" name="then">{% for k in ('done', 'retry', 'callback') %}<option value="{{ k }}">{{ then[k] }}</option>{% endfor %}</select></div><button class="go">Add</button></form>
+</section>
+<section><h2>Marked by itself in Autopilot</h2><p>You do not have to click anything for these. If you pick a result yourself, yours is kept instead.</p>
+<dl class="auto"><div><dt>No answer</dt><dd>It rang and nobody picked up.</dd></div><div><dt>Busy</dt><dd>The line was busy.</dd></div><div><dt>Voicemail</dt><dd>A machine picked up, so it hung up.</dd></div><div><dt>Answered</dt><dd>A person picked up and the call lasted under 1 minute.</dd></div><div><dt>Conversation</dt><dd>A person picked up and the call lasted 1 minute or more.</dd></div></dl></section>
+<h2 class="part">Calls and time</h2>
 <form method="post" action="/settings" class="set">
 <section><h2>Calling hours</h2><p>In each lead's own time zone. Federal rules allow 8 AM to 9 PM, and some states allow less.</p>
 <div class="fields"><div><label for="s1">Start calling</label><select id="s1" name="hour_start">{% for h, t in hour_names[:-1] %}<option value="{{ h }}" {{ 'selected' if h == set.hour_start }}>{{ t }}</option>{% endfor %}</select></div>
@@ -60,4 +72,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=16"></script></html>
+</main>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=17"></script></html>

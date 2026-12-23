@@ -268,13 +268,14 @@ setInterval(refreshLive, 3000);
 $('dash').addEventListener('submit', async e => {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button'); b.disabled = true;
+  const f = e.target, b = f.querySelector('button'), stay = !!f.closest('[data-view=settings]'), y = scrollY; b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body: new FormData(f) });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
     const keep = ['audio', 'state'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
-    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); scrollTo(0, 0);
+    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); banner(); screen(); scrollTo(0, stay ? y : 0);
+    const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });
 banner(); screen();

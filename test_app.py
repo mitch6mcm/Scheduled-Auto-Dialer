@@ -315,3 +315,56 @@ def test_first_and_last_dial(monkeypatch):
     x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>11:30 AM</dd>" in x and "8:00 AM" not in x
     add(t(22, 16, 45), "dialing"); x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>4:45 PM</dd>" in x and "11:30 AM" not in x
     x = get("week"); assert x.count("10:15 AM") == 2 and x.count("9:01 AM") == 1 and x.count("4:45 PM") == 1
+
+def disp(action="", **k): return web.post("/dispositions" + action, data=k, follow_redirects=True, **AUTH).text
+
+def test_custom_disposition_everywhere(fresh, computer):
+    assert "Booked Demo added" in disp(name="  Booked   Demo ", then="done") and "Gatekeeper added" in disp(name="gatekeeper", then="retry")
+    a.set_kv("mode", "manual"); s = begin(); nxt(s); c = last()["id"]; after(s, DialCallStatus="completed", DialCallDuration="30")
+    t = web.get("/headset/state", **AUTH).text; assert 'data-result="Booked Demo"' in t
+    web.post(f"/calls/{c}/result", data={"result": "nonsense"}, **AUTH); assert "Dial" not in nxt(s)
+    web.post(f"/calls/{c}/result", data={"result": "Booked Demo"}, **AUTH); assert "+12125550112" in nxt(s)
+    st = lambda p: a.one("select status from leads where phone=?", p)["status"]; assert st("+12125550111") == "done"
+    web.post(f"/calls/{last()['id']}/result", data={"result": "gatekeeper"}, **AUTH); assert st("+12125550112") == "retry"
+    x = web.get("/report?view=day", **AUTH).text; assert "Booked Demo" in x and "Gatekeeper" in x
+    disp("/delete", name="Booked Demo"); assert "Booked Demo" in web.get("/report?view=day", **AUTH).text and "Booked Demo" not in a.results()
+
+def test_disposition_rules():
+    for bad in ("", "Interested", "BUSY", "dials", "<b>x</b>", "x" * 31, "_x"): assert "Not added" in disp(name=bad, then="done"), bad
+    assert "Not added" in disp(name="Fine", then="dnc")
+    disp(name="Fine", then="done"); assert "Not added" in disp(name="fine", then="done")
+    disp("/toggle", name="do not call"); assert "do not call" in a.results()
+    disp("/delete", name="interested"); assert "interested" in a.results()
+    for n in ("interested", "not interested", "call back", "voicemail", "no answer"): disp("/toggle", name=n)
+    assert a.results() == ["do not call", "Fine"] and "Keep at least one" in disp("/toggle", name="Fine") and "Keep at least one" in disp("/delete", name="Fine")
+    disp("/toggle", name="interested"); assert a.results()[0] == "interested"
+    for i in range(20): disp(name=f"Own {i}", then="done")
+    assert len([d for d in a.dispositions() if d["own"]]) == 12
+
+def test_phone_keys_follow_dispositions(fresh, computer):
+    disp(name="Booked", then="done"); key = {d["name"]: d["key"] for d in a.dispositions()}; assert key["Booked"] == "6" and key["interested"] == "1"
+    disp("/toggle", name="call back"); key = {d["name"]: d["key"] for d in a.dispositions()}; assert key["Booked"] == "2" and key["call back"] == ""
+    for i in range(12): disp(name=f"Own {i}", then="done")
+    keys = [d["key"] for d in a.dispositions() if d["key"]]; assert len(keys) == len(set(keys)) == 10
+    turn_on(); a.set_kv("mode", "manual"); s = begin(); nxt(s); c = last()["id"]; after(s, DialCallStatus="completed", DialCallDuration="30")
+    assert "2 Booked." in nxt(s) and "call back" not in nxt(s)
+    tw(f"/twiml/key?s={s['id']}&c={c}", CallSid=s["my_sid"], Digits="2"); assert last()["outcome"] == "Booked"
+
+def test_autopilot_marks_conversations_by_length(fresh, computer):
+    s = begin()
+    for secs, want in (("59", "answered"), ("60", "conversation")):
+        nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress")
+        after(s, DialCallStatus="completed", DialCallDuration=secs); assert last()["outcome"] == want
+    x = web.get("/report?view=day", **AUTH).text; assert "<dt>Talked for 1 minute or more</dt><dd>1</dd>" in x
+    web.post(f"/calls/{last()['id']}/result", data={"result": "interested"}, **AUTH)      # your own result wins, still a long call
+    x = web.get("/report?view=day", **AUTH).text; assert last()["outcome"] == "interested" and "or more</dt><dd>1</dd>" in x
+
+def test_long_voicemail_is_not_a_conversation(fresh, computer):
+    s = begin(); nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress"); tw(f"/hook/amd?c={c}", CallSid="L", AnsweredBy="machine_start")
+    after(s, DialCallStatus="completed", DialCallDuration="75"); assert last()["outcome"] == "voicemail"
+    assert "or more</dt><dd>0</dd>" in web.get("/report?view=day", **AUTH).text
+
+def test_old_long_answers_become_conversations():
+    a.q("insert into calls(phone,outcome,duration,at) values('+12125550111','answered',90,?)", time.time())
+    a.q("insert into calls(phone,outcome,duration,at) values('+12125550111','answered',20,?)", time.time())
+    a.init_db(); assert [r["outcome"] for r in a.q("select outcome from calls order by id")] == ["conversation", "answered"]
