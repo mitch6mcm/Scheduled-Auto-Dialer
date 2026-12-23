@@ -1,5 +1,5 @@
 <section><div class="row between"><h2>Recent calls</h2>{% if calls %}<a href="/log.csv" download>Download full log</a>{% endif %}</div>
 {% if calls %}<div class="scroll"><table><tr><th>Time</th><th>Lead</th><th>Phone</th><th>Result</th><th>Length</th><th></th></tr>
-{% for c in calls %}<tr><td>{{ c.at|when }}</td><td>{{ c.name or '' }}{% if c.company %} <small>{{ c.company }}</small>{% endif %}</td><td>{{ c.phone }}</td><td>{{ c.outcome|label }}</td><td>{{ c.duration }}s</td>
+{% for c in calls %}<tr><td>{{ c.at|when }}</td><td>{% if c.known %}<button type="button" class="link file" data-contact="{{ c.lead_id }}">{{ c.name or 'No name' }}</button>{% else %}{{ c.name or '' }}{% endif %}{% if c.company %} <small>{{ c.company }}</small>{% endif %}</td><td>{{ c.phone }}</td><td>{{ c.outcome|label }}</td><td>{{ c.duration }}s</td>
 <td><form method="post" action="/dnc"><input type="hidden" name="phone" value="{{ c.phone }}"><button class="link">Do not call</button></form></td></tr>{% endfor %}</table></div>
 {% else %}<p>Calls will show up here as they happen.</p>{% endif %}</section>

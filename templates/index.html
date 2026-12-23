@@ -91,4 +91,4 @@
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
-</main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=22"></script></html>
+</main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<script src="/static/page.js?v=23"></script></html>

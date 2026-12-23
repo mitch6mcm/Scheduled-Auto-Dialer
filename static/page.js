@@ -271,13 +271,21 @@ $('dash').addEventListener('click', e => {
 });
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 
-// ----- the CSV file behind a list -----
+// ----- windows on top of the page: a list's CSV file, a contact's profile -----
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-file]'), box = $('file');
+  const b = e.target.closest('[data-file], [data-contact]'), box = $('file'), no = e.target.closest('[data-block]');
+  if (no) {
+    if (!confirm('Never call this person again? This cannot be undone here.')) return;
+    no.disabled = true;
+    try { const r = await fetch('/dnc', { method: 'POST', body: new URLSearchParams({ phone: no.dataset.block }) }); if (!r.ok) throw Error(); await fill('file', '/contacts/' + no.dataset.who); screen(); }
+    catch (x) { no.disabled = false; no.textContent = 'That did not go through. Try again'; }
+    return;
+  }
   if (e.target.id === 'fclose' || e.target === box) return box.close();
   if (!b) return;
-  if (!box.open) { box.textContent = 'Opening the file.'; box.showModal(); }
-  await fill('file', `/lists/${b.dataset.file}/file?page=${b.dataset.fpage || 1}`);
+  if (!box.open) { box.textContent = 'Opening.'; box.showModal(); }
+  await fill('file', b.dataset.contact ? '/contacts/' + b.dataset.contact : `/lists/${b.dataset.file}/file?page=${b.dataset.fpage || 1}`);
+  box.querySelector('.fbody')?.scrollTo(0, 0);
   if (!$('fclose')) { const c = document.createElement('button'); c.id = 'fclose'; c.textContent = 'Close'; box.append(' ', c); }
 });
 

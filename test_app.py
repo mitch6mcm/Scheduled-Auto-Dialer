@@ -577,3 +577,15 @@ def test_list_csv_file():
     assert web.get(f"/lists/{lid}/file.csv", **AUTH).data.decode().splitlines()[1].startswith("2125550111,Ann")
     big = upload("phone\n" + "".join(f"21255{50000 + i}\n" for i in range(450))); x = web.get(f"/lists/{big}/file?page=3", **AUTH).text; assert "401 to 450 of 450" in x and "Next" not in x
     web.post(f"/lists/{big}/delete", **AUTH); assert not a.q("select 1 from list_files")
+
+def test_contact_profile(tel):
+    lid = upload("Mobile,Name,Company,State,Notes,Email,Budget\n(212) 555-0111,Ann <i>Lee,Acme,NY,Met at expo,ann@example.com,\n2125550112,Bob,Beta,NY,other note,b@x.com,5\n"); cid = new_camp(name="Morning", list_id=lid)
+    s = go(cid); nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L", CallStatus="in-progress"); after(s, DialCallStatus="completed", DialCallDuration="125")
+    lead = a.one("select id from leads where phone='+12125550111'")["id"]; now = time.time()
+    for d, o, sec in ((3, "voicemail", 90), (5, "interested", 20), (6, "failed", 0)): a.q("insert into calls(lead_id,phone,outcome,duration,at,from_phone) values(?,?,?,?,?,'+13055550101')", lead, "+12125550111", o, sec, now - d * 86400)
+    tw("/twiml/inbound", From="+12125550111", To="+13055550101"); get = lambda i: web.get(f"/contacts/{i}", **AUTH)
+    x = get(lead).text; assert "Ann &lt;i&gt;Lee" in x and "Met at expo" in x and "ann@example.com" in x and "other note" not in x and "Budget" not in x and "Morning" in x
+    assert "<dt>Times called</dt><dd>3</dd>" in x and "1 minute or more</dt><dd>1</dd>" in x and "2 min 25 sec" in x and "Called you back</dt><dd>1</dd>" in x and "They called you" in x
+    assert "<b>1</b> Conversation" in x and "From (305) 555-0101" in x and "not counted" in x and x.index("They called you") < x.index("<b>Conversation</b>") < x.index("<b>Voicemail</b>") < x.index("<b>Interested</b>")
+    a.q("delete from list_files"); assert "Met at expo" not in get(lead).text and "Acme" in get(lead).text                       # older list without its file
+    web.post("/dnc", data={"phone": "+12125550111"}, **AUTH); assert "Asked not to be called" in get(lead).text and get(99999).status_code == 404 and web.get(f"/contacts/{lead}").status_code == 401

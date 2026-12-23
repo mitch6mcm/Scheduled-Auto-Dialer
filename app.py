@@ -841,7 +841,7 @@ def clock(hhmm):
 
 def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
-    calls = q("select c.*, d.name, d.company from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
+    calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
     return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time())
 
@@ -973,6 +973,46 @@ def contacts():
         *args, PER_PAGE, (page - 1) * PER_PAGE)
     return render_template("contacts.html", rows=rows, total=total, page=page, first=(page - 1) * PER_PAGE + 1,
                            last=(page - 1) * PER_PAGE + len(rows), filtered=bool(where != "1=1"))
+
+
+def file_details(lead):
+    """Everything the uploaded file says about this person, extra columns included: [(heading, value)]."""
+    f = one("select data from list_files where list_id=?", lead["list_id"])
+    try:
+        rows = parse_csv(f["data"]) if f else []
+    except csv.Error:
+        rows = []
+    at = find_columns(rows[0])["phone"] if rows else None
+    for r in rows[1:] if at is not None else []:
+        if at < len(r) and norm_phone(r[at]) == lead["phone"]:
+            return [(h.strip() or "No heading", v.strip()) for h, v in zip(rows[0], r) if v.strip()]
+    return []
+
+
+@app.get("/contacts/<int:i>")
+def profile(i):
+    l = one("select d.*, s.name list_name from leads d left join lists s on s.id=d.list_id where d.id=?", i)
+    if not l:
+        abort(404)
+    calls = q("""select c.*, coalesce(nullif(s.title,''), t.name) campaign from calls c left join sessions s on s.id=c.session_id
+                 left join lists t on t.id=s.list_id where c.phone=? order by c.at desc, c.id desc""", l["phone"])
+    placed = [c for c in calls if c["outcome"] != "failed"]
+    results = {}
+    for c in placed:
+        results[c["outcome"]] = results.get(c["outcome"], 0) + 1
+    back_ = q("select * from callbacks where phone=? order by at desc, id desc", l["phone"])
+    events = sorted([dict(c) | {"kind": "call"} for c in calls] + [dict(b) | {"kind": "back"} for b in back_], key=lambda e: -e["at"])
+    camps = q("""select coalesce(nullif(name,''), (select name from lists where id=list_id)) name from schedules
+                 where (picked=0 and list_id=?) or (picked=1 and id in (select campaign_id from campaign_leads where lead_id=?)) order by name""", l["list_id"], i)
+    return render_template("profile.html", l=l, details=file_details(l), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
+        talk=sum(c["duration"] for c in placed if c["outcome"] != "voicemail"), long=sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in placed),
+        first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps],
+        blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))
+
+
+@app.template_filter("talktime")
+def talktime(sec):
+    return (f"{sec // 60} min " if sec >= 60 else "") + f"{sec % 60} sec"
 
 
 @app.get("/contacts/<int:i>/history")
@@ -1528,6 +1568,12 @@ COLUMNS = {"phone": ("phone", "phonenumber", "number", "mobile", "cell", "teleph
            "state": ("state", "region", "province"), "consent": ("consent", "optin", "optedin")}
 
 
+def find_columns(first):
+    """Which column holds the phone, name and so on, from the headings in the first row."""
+    head = [re.sub(r"[^a-z]", "", h.lower()) for h in first]
+    return {k: next((head.index(a) for a in names if a in head), None) for k, names in COLUMNS.items()}
+
+
 @app.post("/lists")
 def add_list():
     f = request.files.get("file")
@@ -1542,8 +1588,7 @@ def add_list():
         rows = []
     if len(rows) < 2:
         return back("That file has no leads in it. Save it as CSV and try again.")
-    head = [re.sub(r"[^a-z]", "", h.lower()) for h in rows[0]]
-    col = {k: next((head.index(a) for a in names if a in head), None) for k, names in COLUMNS.items()}
+    col = find_columns(rows[0])
     if col["phone"] is None:
         return back("No phone column found. The first row needs a heading called phone.")
     with lock:

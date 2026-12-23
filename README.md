@@ -49,7 +49,7 @@ In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answ
 ## Contacts
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 
-**Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click **History** for the date, result and length of every call. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
+**Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click a name for their full profile: everything from your file, totals for each result, every call, and any time they called back. **History** shows just the calls. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
 ## Reports
 The **Reports** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
