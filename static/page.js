@@ -149,6 +149,24 @@ async function testMic() {   // stays in this browser: nothing is uploaded or sa
     clearInterval(timer); stream?.getTracks().forEach(t => t.stop()); ctx?.close(); $('level').value = 0; $('mtest').disabled = false;
   }
 }
+// Ringing turned off: no sound while a lead's phone rings. Whenever in doubt, sound is on, so you never miss a lead talking.
+let quietFor = 0, heardUpTo = 0, quietCheck;
+function hush(id) {
+  clearInterval(quietCheck); quietFor = id || 0;
+  for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = !id;
+  if (!id) return;
+  const since = Date.now();
+  quietCheck = setInterval(async () => {       // in case the signal that they picked up gets lost
+    let still = false;
+    try { const r = await fetch('/headset/ringing?c=' + id, { signal: AbortSignal.timeout(2000) }); still = r.ok && (await r.json()).ringing; } catch (e) {}
+    if (quietFor === id && (!still || Date.now() - since > 90000)) hush(false);
+  }, 700);
+}
+function ringSignal(m) {
+  if (typeof m === 'string') try { m = JSON.parse(m); } catch (e) { return; }
+  if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor <= m.loud) hush(false); }
+  if (m?.quiet > heardUpTo) hush(m.quiet);     // a late 'quiet' can not silence a call that was already answered
+}
 async function connect() {
   if (ready || connecting) return;
   connecting = true; $('go').disabled = true; show(false, 'Connecting');
@@ -164,9 +182,9 @@ async function connect() {
       device.on('tokenWillExpire', async () => { try { device.updateToken(await token()); } catch (e) {} });
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
-        call = c;
+        call = c; hush(false); c.on('messageReceived', m => ringSignal(m.content));
         c.on('accept', () => { show(true, 'On a session'); location.hash = 'campaigns'; });
-        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { call = null; idle(); } });
+        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { hush(false); call = null; idle(); } });
         c.accept();
       });
     }

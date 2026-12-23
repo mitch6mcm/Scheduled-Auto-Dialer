@@ -1,4 +1,4 @@
-import io, os, re, tempfile, time
+import json, io, os, re, tempfile, time
 from datetime import datetime
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
@@ -815,3 +815,14 @@ def test_music_connect(monkeypatch):
     ans["player"] = R(204, None); go_(); a.spotify_pass["until"] = 0; ans["token"] = R(400, {"error": "invalid_grant"})
     with pytest.raises(a.MusicError, match="Connect Spotify again"): a.spotify("GET", "")
     assert not a.get_kv("sp_refresh")
+
+def test_ringing_sound(fresh, sp):
+    msgs = lambda: [json.loads(k.kwargs["content"]) for k in fresh.calls.return_value.user_defined_messages.create.call_args_list]; is_ringing = lambda: web.get(f"/headset/ringing?c={last()['id']}", **AUTH).json["ringing"]
+    assert a.start_session(upload()) == ""; s = a.live_session(); a.q("update sessions set via='computer' where id=?", s["id"]); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1")
+    nxt(s); lead("in-progress"); assert msgs() == [] and not is_ringing(); after(s, DialCallStatus="completed"); assert "Saved" in post("/music/ringing") and 'aria-checked="false"' in web.get("/music/status", **AUTH).text
+    x = nxt(s); c = last()["id"]; assert "<Dial" in x and msgs() == [{"quiet": c}] and is_ringing(); fresh.calls.assert_called_with(s["my_sid"])
+    lead("in-progress"); assert msgs()[-1] == {"loud": c} and not is_ringing(); lead("completed"); assert msgs()[-1] == {"loud": c}
+    fresh.calls.return_value.user_defined_messages.create.side_effect = Exception("down"); assert nxt(s); post("/music/ringing"); assert not is_ringing()
+
+def test_ringing_stays_on_a_mobile(fresh, sp):
+    post("/music/ringing"); s = begin(); a.q("update sessions set via='phone' where id=?", s["id"]); nxt(s); lead("in-progress"); fresh.calls.return_value.user_defined_messages.create.assert_not_called()

@@ -6,3 +6,5 @@
 {% else %}<h2>Spotify</h2><p>Listen to your own music while it dials. It pauses when a lead picks up and starts again when the call ends. Needs Spotify Premium.</p>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% if ready %}<a class="btn solid" href="/music/connect" target="_blank">Connect Spotify</a>{% else %}<button class="go" disabled>Connect Spotify</button><p>Not available yet. Coming soon.</p>{% endif %}{% endif %}</section>
+<section><div class="row between"><h2 id="rgl">Ringing sound</h2><form method="post" action="/music/ringing"><button role="switch" aria-labelledby="rgl" aria-checked="{{ 'true' if ringing else 'false' }}" class="switch"><span></span>{{ 'On' if ringing else 'Off' }}</button></form></div>
+<p>Turn this off to hear no ringing while a lead's phone rings. The sound comes back when they pick up. This works for calls on your computer. On your mobile, you always hear the ringing.</p></section>

@@ -585,7 +585,31 @@ def next_call():
     d.number(lead["phone"], **detect,
              status_callback=f"{PUBLIC_URL}/hook/lead?c={cid}", status_callback_event="initiated answered completed")
     r.append(d)
+    if s["via"] == "computer":
+        ring_sound(cid, "quiet")
     return twiml(r)
+
+
+def ring_sound(cid, what):
+    """With the ringing turned off, tell the page to go quiet for this call, or to let sound through again. In the background, straight to the page over the call itself."""
+    if get_kv("ring_off") != "1":
+        return
+    s = one("select s.my_sid, s.via from sessions s join calls c on c.session_id=s.id where c.id=?", cid)
+    if not s or s["via"] != "computer" or not s["my_sid"]:
+        return
+
+    def send():
+        try:
+            client.calls(s["my_sid"]).user_defined_messages.create(content=json.dumps({what: int(cid)}))
+        except Exception as e:                # the page also checks by itself, and lets sound through when unsure
+            log.warning("could not signal the page: %s", getattr(e, "msg", e))
+    threading.Thread(target=send, daemon=True).start()
+
+
+@app.get("/headset/ringing")
+def headset_ringing():
+    c = one("select answered, ended from calls where id=?", request.args.get("c", 0))
+    return {"ringing": bool(c and not c["answered"] and not c["ended"] and get_kv("ring_off") == "1")}
 
 
 def is_machine(amd):
@@ -642,6 +666,7 @@ def after():
         c = finish_call(request.args.get("c", 0), request.form.get("DialCallStatus", ""),
                         form_int("DialCallDuration"), request.form.get("DialBridged") == "true")
     music_soon()
+    ring_sound(request.args.get("c", 0), "loud")
     if not s:
         return bye()
     r = VoiceResponse()
@@ -710,8 +735,10 @@ def hook_lead():
         q("update calls set sid=? where id=?", request.form.get("CallSid", ""), cid)
         if st == "in-progress":
             q("update calls set answered=1 where id=?", cid)
+            ring_sound(cid, "loud")
         elif st in ("completed", "busy", "no-answer", "failed", "canceled"):
             finish_call(cid, st, form_int("CallDuration"))
+            ring_sound(cid, "loud")
     music_soon()
     return "", 204
 
@@ -1510,7 +1537,7 @@ def music_soon():
 
 @app.get("/music/status")
 def spotify_status():
-    return render_template("spotify.html", ready=bool(SPOTIFY_ID and SPOTIFY_SECRET), on=bool(get_kv("sp_refresh")), pausing=get_kv("sp_off") != "1", error=get_kv("sp_error"))
+    return render_template("spotify.html", ringing=get_kv("ring_off") != "1", ready=bool(SPOTIFY_ID and SPOTIFY_SECRET), on=bool(get_kv("sp_refresh")), pausing=get_kv("sp_off") != "1", error=get_kv("sp_error"))
 
 
 @app.get("/music/connect")
@@ -1542,6 +1569,9 @@ def spotify_back():
 
 @app.post("/music/<action>")
 def spotify_action(action):
+    if action == "ringing":
+        set_kv("ring_off", "" if get_kv("ring_off") == "1" else "1")
+        return back("Saved.")
     if action == "toggle":
         set_kv("sp_off", "" if get_kv("sp_off") == "1" else "1")
         music_soon()
