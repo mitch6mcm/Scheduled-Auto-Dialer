@@ -680,6 +680,11 @@ def fulldate(ts):
     return datetime.fromtimestamp(ts, ZoneInfo(DEFAULT_TZ)).strftime("%a, %b %-d, %Y at %-I:%M %p")
 
 
+@app.template_filter("timeofday")
+def timeofday(ts):
+    return datetime.fromtimestamp(ts, ZoneInfo(DEFAULT_TZ)).strftime("%-I:%M %p")
+
+
 @app.template_filter("clock")
 def clock(hhmm):
     return datetime.strptime(hhmm, "%H:%M").strftime("%-I:%M %p")
@@ -752,8 +757,9 @@ def report():
         for box in (day, total):
             box[k] = box.get(k, 0) + 1
             box["dials"] = box.get("dials", 0) + 1
+            box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
     cols = [(k, n) for k, n in OUTCOMES if k != "dialing" or total.get(k)]
-    table = [(f"{d:%a, %b} {d.day}, {d.year}", days[d]) for d in sorted(days, reverse=True)]
+    table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d]) for d in sorted(days, reverse=True)]
     return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed,
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
 

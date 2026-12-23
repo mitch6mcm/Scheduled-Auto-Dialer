@@ -301,3 +301,17 @@ def test_settings_save_apply_and_reset(fresh, computer, clean_settings):
 def test_fewer_tries(fresh, clean_settings):
     web.post("/settings", data=GOOD | {"attempts": "1"}, **AUTH); s = begin(); nxt(s); after(s, DialCallStatus="no-answer")
     assert a.one("select status from leads where phone='+12125550111'")["status"] == "done"
+
+def test_first_and_last_dial(monkeypatch):
+    tz = ZoneInfo("America/New_York"); t = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=tz).timestamp()
+    add = lambda at, o="voicemail": a.q("insert into calls(phone,outcome,at) values('+12125550111',?,?)", o, at)
+    class Now(datetime):
+        @classmethod
+        def now(cls, z=None): return datetime(2026, 12, 22, 17, 0, tzinfo=z)
+    monkeypatch.setattr(a, "datetime", Now)
+    for at in (t(22, 11, 30), t(22, 9, 1), t(21, 10, 15)): add(at)
+    add(t(22, 8, 0), "failed")                                             # never went through: not the first dial
+    get = lambda v: web.get("/report", query_string={"view": v}, **AUTH).text
+    x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>11:30 AM</dd>" in x and "8:00 AM" not in x
+    add(t(22, 16, 45), "dialing"); x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>4:45 PM</dd>" in x and "11:30 AM" not in x
+    x = get("week"); assert x.count("10:15 AM") == 2 and x.count("9:01 AM") == 1 and x.count("4:45 PM") == 1
