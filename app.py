@@ -840,6 +840,8 @@ def run_scheduler():
                 reconcile()
             if n % 720 == 1 and client:       # hourly: notice numbers added or released on Twilio's site
                 sync_numbers()
+            if n % 180 == 90 and client and get_kv("vi_wait") and not live_session():      # every 15 minutes, never during a session
+                threading.Thread(target=finish_waiting, daemon=True).start()
             if get_kv("sp_paused"):           # a lost notice must not leave the music off
                 music_soon()
             if n % 6 == 0 and sheet_due():
@@ -2186,34 +2188,51 @@ def profile_checks(details):
             ("Website", site, site.lower().startswith("https://"), "Has to start with https://.")]
 
 
-def form_values(details):
-    """What to fill the business form in with: what you typed last time, or else what Twilio already has."""
-    if saved := get_kv("biz_form"):
-        return json.loads(saved)
-    info, reps, address = details or ({}, [], None)
-    rep = us_rep(reps)
-    v = {k: info.get(t) for k, t in dict(name="business_name", type="business_type", industry="business_industry", id_type="business_registration_identifier",
-                                         website="website_url", region="business_regions_of_operation").items()}
-    v.update({k: rep.get(t) for k, t in dict(first="first_name", last="last_name", title="business_title", position="job_position", email="email", phone="phone_number").items()})
-    if address:
-        v.update(street=address.street, street2=getattr(address, "street_secondary", ""), city=address.city, state=address.region, zip=address.postal_code)
-    return {k: str(x or "") for k, x in v.items()}
-
-
-def check_business(f):
-    """(cleaned form, what is wrong with it)."""
-    v = {k: " ".join(f.get(k, "").split())[:200] for k in BIZ_FIELDS + ["number"]}
+def clean_business(v):
+    """The same answers written one way, so what you type can be compared with what Twilio has."""
+    v = {k: " ".join(str(v.get(k) or "").split())[:200] for k in BIZ_FIELDS + ["number"]}
     v["number"], v["state"], v["phone"] = re.sub(r"[\s-]", "", v["number"]), norm_state(v["state"]), norm_phone(v["phone"]) or ""
+    v["id_type"] = next((k for k in ("EIN", "DUNS") if k in v["id_type"].upper()), "")
     if v["website"] and "://" not in v["website"]:
         v["website"] = "https://" + v["website"]
-    wrong = [msg for ok, msg in [
-        (v["name"], "the legal business name"), (v["type"] in BIZ_TYPES, "the business type"), (v["industry"] in BIZ_INDUSTRIES, "the industry"),
-        (v["id_type"] in ("EIN", "DUNS") and re.fullmatch(r"\d{9}", v["number"]), "the EIN or DUNS number, which has 9 digits"),
-        (re.fullmatch(r"https://[^\s/]+\.[^\s/]+(/\S*)?", v["website"], re.I), "the website, which has to start with https://"), (v["region"] in BIZ_REGIONS, "where you do business"),
-        (v["street"] and not re.search(r"\bp\.?\s*o\.?\s*box\b", v["street"], re.I), "the street address, which cannot be a PO box"), (v["city"], "the city"), (v["state"], "the state"),
-        (re.fullmatch(r"\d{5}(-\d{4})?", v["zip"]), "the ZIP code"), (v["first"] and v["last"], "the contact's first and last name"), (v["title"], "the contact's job title"),
-        (v["position"] in BIZ_POSITIONS, "the contact's position"), (re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["email"]), "the contact's email"), (v["phone"], "the contact's US phone number")] if not ok]
+    return v
+
+
+def on_file(details):
+    """The business information Twilio already has, as answers to the form."""
+    info, reps, address = details or ({}, [], None)
+    rep = us_rep(reps)
+    v = {k: info.get(t) for k, t in dict(name="business_name", type="business_type", industry="business_industry", id_type="business_registration_identifier", number="business_registration_number",
+                                         website="website_url", region="business_regions_of_operation").items()}
+    v.update({k: rep.get(t) for k, t in dict(first="first_name", last="last_name", title="business_title", position="job_position", email="email", phone="phone_number").items()})
+    if isinstance(v["region"], list):
+        v["region"] = ",".join(v["region"])
+    if address and address.iso_country == "US":
+        v.update(street=address.street, street2=getattr(address, "street_secondary", ""), city=address.city, state=address.region, zip=address.postal_code)
+    return clean_business(v)
+
+
+def check_business(f, have, complete):
+    """(cleaned form, what is wrong with it). A blank number means the one Twilio has. What Twilio already approved is never called wrong."""
+    v = clean_business(f)
+    if not v["number"] and v["id_type"] == have["id_type"]:
+        v["number"] = have["number"]
+    wrong = [msg for keys, ok, msg in [
+        ("name", v["name"], "the legal business name"), ("street", v["street"] and not re.search(r"\bp\.?\s*o\.?\s*box\b", v["street"], re.I), "the street address, which cannot be a PO box"),
+        ("city", v["city"], "the city"), ("state", v["state"], "the state"), ("zip", re.fullmatch(r"\d{5}(-\d{4})?", v["zip"]), "the postal code"),
+        ("type", v["type"] in BIZ_TYPES, "the business type"), ("industry", v["industry"] in BIZ_INDUSTRIES, "the business industry"),
+        ("id_type number", v["id_type"] and re.fullmatch(r"\d{9}", v["number"]), "the EIN or DUNS number, which has 9 digits"), ("region", v["region"] in BIZ_REGIONS, "the business regions"),
+        ("website", re.fullmatch(r"https://[^\s/]+\.[^\s/]+(/\S*)?", v["website"], re.I), "the website, which has to start with https://"),
+        ("first last", v["first"] and v["last"], "the representative's first and last name"), ("email", re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["email"]), "the representative's email"),
+        ("phone", v["phone"], "the representative's US phone number"), ("title", v["title"], "the business title"), ("position", v["position"] in BIZ_POSITIONS, "the job position")]
+        if not ok and not (complete and all(v[k] == have[k] for k in keys.split()))]
     return v, wrong
+
+
+def check_calls(f):
+    """(the Voice Integrity answers, whether they are complete)."""
+    x = {k: " ".join(str(f.get(k) or "").split())[:500] for k in ("use_case", "employees", "volume", "notes")}
+    return x, any(x["use_case"] in g for g in USE_CASES.values()) and all(re.fullmatch(r"[1-9]\d{0,6}", x[k]) for k in ("employees", "volume"))
 
 
 def business_profile(profiles):
@@ -2241,60 +2260,109 @@ def evaluation_problems(sid, policy):
     return list(dict.fromkeys(out)) or ["Twilio did not say what is missing."]
 
 
-@app.post("/numbers/business")
-def send_business():
-    v, wrong = check_business(request.form)
-    set_kv("biz_form", json.dumps({k: v[k] for k in BIZ_FIELDS}))
-    if wrong:
-        return back("Not sent. Check " + "; ".join(wrong) + ".")
+UNDER_REVIEW = ("pending-review", "in-review")
+def was_sent(p): return bool(p) and not can_edit(p)
+
+
+@app.post("/numbers/integrity")
+def send_integrity():
+    """The whole Voice Integrity form: business information and calls together. Twilio only takes Voice Integrity once the business
+    information is approved, so if that has to be reviewed first, the rest is kept and goes in by itself afterwards."""
+    f = request.form
+    calls, good = check_calls(f)
+    set_kv("vi_form", json.dumps(calls))
     try:
         with lock:
             profiles = trust().customer_profiles.list(limit=50)
-            main, biz = registration_state(profiles)[0], business_profile(profiles)
+            (main, products), biz = registration_state(profiles), business_profile(profiles)
+            if was_sent(products["integrity"]):
+                return back("Voice Integrity is already submitted.")
+            about = biz if biz and main and main.status == "twilio-approved" else main
+            if about and about.status in UNDER_REVIEW:
+                if not good:
+                    return back("Not saved. Pick a use case, and enter whole numbers for employees and calls a day.")
+                set_kv("vi_wait", json.dumps(calls))
+                return back("Saved. Your business information is Pending Review, and Voice Integrity is submitted by itself once Twilio approves it.")
+            details = read_profile(about.sid) if about else None
+            checks = profile_checks(details) if about and about.status == "twilio-approved" else None
+            complete, have = bool(checks) and all(c[2] for c in checks), on_file(details)
+            v, wrong = check_business(f, have, complete)
+            set_kv("biz_form", json.dumps({k: v[k] for k in BIZ_FIELDS}))
+            if not good:
+                wrong.append("the use case, employee count and call volume")
+            if wrong:
+                return back("Not submitted. Check " + "; ".join(wrong) + ".")
             if not main:
-                return back("Start your main Business Profile on Twilio's site first. Twilio does not let any app do that one step.")
-            if not can_edit(main) and main.status != "twilio-approved":
-                return back("Twilio is still reviewing your Business Profile.")
-            if main.status == "twilio-approved" and biz and not can_edit(biz):
-                return back("Your business details are already approved." if biz.status == "twilio-approved" else "Twilio is already reviewing your business details.")
-            p = main if can_edit(main) else biz               # a draft or rejected one is fixed; an approved one cannot be changed, so a second one goes under it
-            if not p:
-                p = trust().customer_profiles.create(friendly_name=f"RingAt {v['name']}"[:64], email=v["email"], policy_sid=SECONDARY)
-                set_kv("biz_sid", p.sid)
-            links = trust().customer_profiles(p.sid).customer_profiles_entity_assignments
-            old, identity = [], "direct_customer"
-            for e in links.list(limit=50):
-                if e.object_sid.startswith("RD"):
-                    old.append(e.sid)
-                elif e.object_sid.startswith("IT"):
-                    u = trust().end_users(e.object_sid).fetch()
-                    if u.type == "customer_profile_business_information":
-                        identity = (u.attributes or {}).get("business_identity") or identity
-                    if u.type in ("customer_profile_business_information", "authorized_representative_1"):
-                        old.append(e.sid)
-            more = {"street_secondary": v["street2"]} if v["street2"] else {}
-            place = client.addresses.create(customer_name=v["name"], street=v["street"], city=v["city"], region=v["state"], postal_code=v["zip"], iso_country="US", **more)
-            new = [trust().supporting_documents.create(friendly_name="RingAt business address", type="customer_profile_address", attributes={"address_sids": place.sid}),
-                   trust().end_users.create(friendly_name="RingAt business details", type="customer_profile_business_information", attributes={
-                       "business_name": v["name"], "business_identity": identity, "business_type": v["type"], "business_industry": v["industry"],
-                       "business_registration_identifier": v["id_type"], "business_registration_number": v["number"],
-                       "business_regions_of_operation": v["region"], "website_url": v["website"], "social_media_profile_urls": ""}),
-                   trust().end_users.create(friendly_name="RingAt contact person", type="authorized_representative_1", attributes={
-                       "first_name": v["first"], "last_name": v["last"], "email": v["email"], "phone_number": v["phone"], "business_title": v["title"], "job_position": v["position"]})]
-            for sid in old:                                    # only once every new piece exists
-                links(sid).delete()
-            for x in new:
-                links.create(object_sid=x.sid)
-            if p.sid != main.sid and main.sid not in {e.object_sid for e in links.list(limit=50)}:
-                links.create(object_sid=main.sid)
-            if bad := evaluation_problems(p.sid, p.policy_sid):
-                return back("Not sent yet. Twilio's check says: " + " ".join(b.rstrip(".") + "." for b in bad))
-            trust().customer_profiles(p.sid).update(status="pending-review")
-            set_kv(f"sent_{p.sid}", time.time())
+                return back("Saved, but not submitted. Twilio first needs you to start one business profile on its own site. After that, submit this again here.")
+            if complete and v == have:                         # nothing new to review
+                msg = run_registration("integrity", calls)
+                if SUBMITTED in msg:
+                    q("delete from kv where k in ('biz_form', 'vi_wait', 'vi_error')")
+                return back(msg)
+            if problem := submit_business(v, main, biz):
+                return back(problem)
+            q("delete from kv where k in ('biz_form', 'vi_error')")
+            set_kv("vi_wait", json.dumps(calls))
     except Exception as e:
-        log.exception("business details failed")
-        return back(f"Your business details did not go through. Twilio said: {getattr(e, 'msg', e)}")
-    return back(f"Business profile submitted. Status: Pending Review. {REVIEW_TIME['profile']} After it is approved, you can register Voice Integrity.")
+        log.exception("voice integrity form failed")
+        return back(f"This did not go through. Twilio said: {getattr(e, 'msg', e)}")
+    return back(f"Submitted. Status: Pending Review. Twilio reviews your business information first. {REVIEW_TIME['profile']} Voice Integrity is then submitted by itself.")
+
+
+def finish_waiting():
+    """Sends Voice Integrity once Twilio has approved the business information it was waiting for."""
+    if not get_kv("vi_wait") or live_session():
+        return
+    with lock:
+        profiles = trust().customer_profiles.list(limit=50)
+        (main, products), biz = registration_state(profiles), business_profile(profiles)
+        if was_sent(products["integrity"]):
+            q("delete from kv where k in ('vi_wait', 'vi_error')")
+        elif main and main.status == "twilio-approved" and (not biz or biz.status == "twilio-approved"):
+            msg = run_registration("integrity", json.loads(get_kv("vi_wait")))
+            if SUBMITTED in msg:
+                q("delete from kv where k in ('vi_wait', 'vi_error')")
+            else:
+                set_kv("vi_error", msg)
+
+
+def submit_business(v, main, biz):
+    """Sends business information to Twilio for review. Returns what is wrong, or ""."""
+    p = main if can_edit(main) else biz if biz and can_edit(biz) else None      # a draft or rejected one is fixed; an approved one cannot be changed, so a new one goes under the main one
+    if not p:
+        p = trust().customer_profiles.create(friendly_name=f"RingAt {v['name']}"[:64], email=v["email"], policy_sid=SECONDARY)
+        set_kv("biz_sid", p.sid)
+    links = trust().customer_profiles(p.sid).customer_profiles_entity_assignments
+    old, identity = [], "direct_customer"
+    for e in links.list(limit=50):
+        if e.object_sid.startswith("RD"):
+            old.append(e.sid)
+        elif e.object_sid.startswith("IT"):
+            u = trust().end_users(e.object_sid).fetch()
+            if u.type == "customer_profile_business_information":
+                identity = (u.attributes or {}).get("business_identity") or identity
+            if u.type in ("customer_profile_business_information", "authorized_representative_1"):
+                old.append(e.sid)
+    more = {"street_secondary": v["street2"]} if v["street2"] else {}
+    place = client.addresses.create(customer_name=v["name"], street=v["street"], city=v["city"], region=v["state"], postal_code=v["zip"], iso_country="US", **more)
+    new = [trust().supporting_documents.create(friendly_name="RingAt business address", type="customer_profile_address", attributes={"address_sids": place.sid}),
+           trust().end_users.create(friendly_name="RingAt business details", type="customer_profile_business_information", attributes={
+               "business_name": v["name"], "business_identity": identity, "business_type": v["type"], "business_industry": v["industry"],
+               "business_registration_identifier": v["id_type"], "business_registration_number": v["number"],
+               "business_regions_of_operation": v["region"], "website_url": v["website"], "social_media_profile_urls": ""}),
+           trust().end_users.create(friendly_name="RingAt contact person", type="authorized_representative_1", attributes={
+               "first_name": v["first"], "last_name": v["last"], "email": v["email"], "phone_number": v["phone"], "business_title": v["title"], "job_position": v["position"]})]
+    for sid in old:                                    # only once every new piece exists
+        links(sid).delete()
+    for x in new:
+        links.create(object_sid=x.sid)
+    if p.sid != main.sid and main.sid not in {e.object_sid for e in links.list(limit=50)}:
+        links.create(object_sid=main.sid)
+    if bad := evaluation_problems(p.sid, p.policy_sid):
+        return ("Not submitted yet. Twilio's check says: " + " ".join(b.rstrip(".") + "." for b in bad))
+    trust().customer_profiles(p.sid).update(status="pending-review")
+    set_kv(f"sent_{p.sid}", time.time())
+    return ""
 
 
 def add_numbers(assignments, sids):
@@ -2358,15 +2426,24 @@ def sent_details(p):
 
 
 def profile_rows(details):
-    """A Business Profile's details, to show back. Only the end of the EIN."""
-    rows = [(what, value) for what, value, _, _ in profile_checks(details) or [] if value]
-    return rows + [(SHOW_AS[k], option(str(details[0][k]))) for k in SHOW_AS if rows and details[0].get(k)]
+    """All the business information Twilio has, to show back. Only the end of the EIN."""
+    if not details or not details[0]:
+        return []
+    v = on_file(details)
+    v["number"], v["phone"] = "Ending in " + v["number"][-4:] if v["number"] else "", tel(v["phone"])
+    return [(what, option(v[k])) for k, what in dict(name="Legal business name", street="Address Street 1", street2="Address Street 2", city="Address City", state="Address State or Province",
+            zip="Address Postal Code", type="Business type", industry="Business industry", id_type="Business registration ID type", number="Business registration number",
+            region="Business regions of operations", website="Business website", first="First name", last="Last name", email="Email", phone="Phone number", title="Business title", position="Job position").items() if v[k]]
 
 
 @app.get("/numbers/registrations")
 def registrations():
-    error, profile, regs, checks, biz, form, values, rows, about = "", None, [], None, None, False, {}, [], None
+    error, profile, regs, checks, biz, form, values, rows, about, have = "", None, [], None, None, False, {}, [], None, on_file(None)
     own = {r["sid"]: r["phone"] for r in q("select sid, phone from numbers")}
+    try:
+        finish_waiting()
+    except Exception:
+        log.exception("could not finish Voice Integrity")
     try:
         profiles = trust().customer_profiles.list(limit=50)
         (profile, products), biz = registration_state(profiles), business_profile(profiles)
@@ -2374,11 +2451,12 @@ def registrations():
             ok, about = profile.status == "twilio-approved", biz if biz and profile.status == "twilio-approved" else profile
             details = read_profile(about.sid)
             rows = profile_rows(details)
-            if not products["integrity"] or products["integrity"].status not in ("twilio-approved", "in-review", "pending-review"):
-                checks = profile_checks(details) if ok and about.status == "twilio-approved" else None
-                form = can_edit(about) or ok and not biz and (not checks or not all(c[2] for c in checks))
-            values = form_values(details) if form else {}
-        for k, (name, _) in REGISTRATIONS.items():
+            checks, have = profile_checks(details) if about.status == "twilio-approved" else None, on_file(details)
+        form = not was_sent(products["integrity"]) and not (about and about.status in UNDER_REVIEW)     # always there until it is submitted
+        saved = json.loads(get_kv("biz_form") or "{}")
+        values = {k: saved.get(k) or have[k] for k in BIZ_FIELDS}
+        for k in ("integrity", "shaken", "cnam"):
+            name = REGISTRATIONS[k][0]
             p, on = products[k], 0
             if p:
                 # SHAKEN/STIR that Twilio added to the profile by itself: what counts is which numbers are on the profile
@@ -2386,12 +2464,13 @@ def registrations():
                        else trust().trust_products(p.sid).trust_products_channel_endpoint_assignment)
                 on = len({a.channel_endpoint_sid for a in box.list(limit=1000)} & set(own))
             can = len([x for x in own.values() if k != "cnam" or x[2:5] not in TOLL_FREE])
-            sent = bool(p) and p.status not in ("draft", "twilio-rejected")
+            sent = was_sent(p)
             regs.append(dict(reg_view(p, k), kind=k, name=name, on=on, can=can, was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
     except Exception as e:
         log.exception("could not read registrations")
         error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
-    return render_template("registrations.html", error=error, profile=profile, main=reg_view(profile, "profile"), extra=reg_view(biz, "profile") if biz and biz is about else None, regs=regs,
+    return render_template("registrations.html", error=error, profile=profile, main=reg_view(profile, "profile"), lead=reg_view(about, "profile"), regs=regs,
+                           waiting=bool(get_kv("vi_wait")), problem=get_kv("vi_error"), calls=json.loads(get_kv("vi_form") or "{}"), ending=have["number"][-4:],
                            uses=USE_CASES, checks=checks, rows=rows, form=form, v=values, states=sorted(STATE_TZ), types=BIZ_TYPES, industries=BIZ_INDUSTRIES,
                            regions=BIZ_REGIONS, positions=BIZ_POSITIONS, now=time.time())
 
@@ -2400,7 +2479,15 @@ def registrations():
 def register(kind):
     if kind not in REGISTRATIONS:
         abort(404)
-    f, (name, policy) = request.form, REGISTRATIONS[kind]
+    return back(run_registration(kind, request.form))
+
+
+SUBMITTED = " submitted. Status: Pending Review."
+
+
+def run_registration(kind, f):
+    """Sends one registration to Twilio, or adds numbers to one already sent. Returns what to tell the person."""
+    name, policy = REGISTRATIONS[kind]
     display = " ".join(f.get("display", "").split())
     notes = " ".join(f.get("notes", "").split())[:500]
     try:
@@ -2408,22 +2495,24 @@ def register(kind):
             profiles = trust().customer_profiles.list(limit=50)
             (profile, products), biz = registration_state(profiles), business_profile(profiles)
             if not profile or profile.status != "twilio-approved":
-                return back("Twilio has to approve your Business Profile first.")
+                return ("Twilio has to approve your Business Profile first.")
             p = products[kind] if products[kind] and products[kind].status != "twilio-rejected" else None
             sent = p and p.status != "draft"
             if not sent and kind == "cnam" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9., ]{0,14}", display):
-                return back("Not sent. The name can be up to 15 letters, numbers, spaces, periods and commas, and starts with a letter.")
-            if not sent and kind == "integrity" and not (any(f.get("use_case") in g for g in USE_CASES.values()) and re.fullmatch(r"[1-9]\d{0,6}", f.get("employees", "")) and re.fullmatch(r"[1-9]\d{0,6}", f.get("volume", ""))):
-                return back("Not sent. Pick what the calls are for, and enter whole numbers for employees and calls a day.")
+                return ("Not sent. The name can be up to 15 letters, numbers, spaces, periods and commas, and starts with a letter.")
+            if not sent and kind == "integrity" and biz and biz.status != "twilio-approved":
+                return "Twilio has to approve your business information first."
+            if not sent and kind == "integrity" and not check_calls(f)[1]:
+                return ("Not sent. Pick what the calls are for, and enter whole numbers for employees and calls a day.")
             sids = [r["sid"] for r in q("select * from numbers") if kind != "cnam" or r["phone"][2:5] not in TOLL_FREE]
             if not sids:
-                return back("You need a phone number first.")
+                return ("You need a phone number first.")
             first = biz.sid if kind == "integrity" and biz and biz.status == "twilio-approved" else ""
             if first and sent and first not in {e.object_sid for e in trust().trust_products(p.sid).trust_products_entity_assignments.list(limit=50)}:
                 first = ""                                     # it was registered with the main profile, so new numbers go there too
             profile, refused = profile_with_numbers(sids, first)
             if not profile:
-                return back(f"Twilio will not let phone numbers be added to your profile {refused.friendly_name} ({refused.sid}). "
+                return (f"Twilio will not let phone numbers be added to your profile {refused.friendly_name} ({refused.sid}). "
                             "This can happen when it is an individual profile and not a business one. Ask Twilio support, and include that code.")
             if not p:
                 p = trust().trust_products.create(friendly_name=f"RingAt {name}", email=profile.email, policy_sid=policy)
@@ -2448,17 +2537,17 @@ def register(kind):
                 if not (refuses_numbers(e) and kind == "shaken" and sent):
                     raise
                 set_kv("shaken_auto", p.sid)
-                return back("Done. Twilio links SHAKEN/STIR to your Business Profile by itself, and your numbers are now on that profile."
+                return ("Done. Twilio links SHAKEN/STIR to your Business Profile by itself, and your numbers are now on that profile."
                             + ("" if p.status == "twilio-approved" else " It takes effect once Twilio approves it."))
             if not sent:
                 box.update(status="pending-review")
                 set_kv(f"sent_{p.sid}", time.time())
     except Exception as e:
         log.exception("registration failed")
-        return back(f"{name} did not go through. Twilio said: {getattr(e, 'msg', e)}")
+        return (f"{name} did not go through. Twilio said: {getattr(e, 'msg', e)}")
     if sent:
-        return back(f"Added {n} number{'' if n == 1 else 's'} to {name}.")
-    return back(f"{name} submitted. Status: Pending Review. {REVIEW_TIME[kind]}")
+        return (f"Added {n} number{'' if n == 1 else 's'} to {name}.")
+    return f"{name}{SUBMITTED} {REVIEW_TIME[kind]}"
 
 
 # ---------- headset page ----------

@@ -543,51 +543,73 @@ def test_integrity_sends_everything_twilio_asks_for(tel):
     post("/numbers/register/integrity", use_case="Survey/Research", employees="3", volume="150", notes="  We call\r\nbusiness owners ")
     assert tel.ends[0]["attributes"] == {"use_case": "Survey/Research", "business_employee_count": "3", "average_business_day_call_volume": "150", "notes": "We call business owners"}
 
+CALLS = dict(use_case="Telemarketing", employees="2", volume="80", notes="Owners")
 BIZ = dict(name="Mitch Sales LLC", type="Limited Liability Corporation", industry="REAL_ESTATE", id_type="EIN", number="12-3456789", website="mitch.example.com", region="USA_AND_CANADA",
-    street="5 Oak St", city="Miami", state="FL", zip="33101", first="Mitch", last="M", title="Owner", position="CEO", email="m@example.com", phone="(305) 555-0123")
+    street="5 Oak St", city="Miami", state="FL", zip="33101", first="Mitch", last="M", title="Owner", position="CEO", email="m@example.com", phone="(305) 555-0123", **CALLS)
 def regs(): return web.get("/numbers/registrations", **AUTH).text
+def vi(tel): return next((p for p in tel.products.values() if p.policy_sid == a.REGISTRATIONS["integrity"][1]), None)
+BIZ_LABELS = ("Legal business name", "Address Street 1", "Address City", "Address State or Province", "Address Postal Code", "Business type", "Business industry", "Business registration ID type",
+    "Business registration number", "Business regions of operations", "Business website", "First name", "Last name", "Email", "Phone number", "Business title", "Job position", "Use case", "Business employee count", "Average business day call volume", "Notes")
+def card(x): return x[x.index("<h3>Voice Integrity</h3>"):x.index("<h3>SHAKEN/STIR</h3>")]
 
-def test_good_profile_needs_no_form(tel):
-    x = regs(); assert "Business details</summary>" in x and "ending in 6789" in x and "123456789" not in x and "1 Main St, New York, NY, 10001" in x and "/numbers/business" not in x and 'name="use_case"' in x
-    tel.trusthub.v1.end_users.side_effect = Exception("boom"); x = regs(); assert x.count("Not started") == 3 and "missing" not in x and 'name="use_case"' in x      # never says missing when it cannot see
+@pytest.mark.parametrize("profile", ["twilio-approved", "draft", "twilio-rejected", None])
+def test_business_form_is_always_in_voice_integrity(tel, monkeypatch, profile):
+    c = fake(profile=profile); monkeypatch.setattr(a, "client", c); x = card(regs())
+    assert all(l in x for l in BIZ_LABELS) and 'action="/numbers/integrity"' in x and 'name="number"' in x and "123456789" not in x
+    monkeypatch.setattr(c.trusthub.v1.end_users, "side_effect", Exception("boom")); assert 'name="number"' in card(regs())      # even when Twilio's copy cannot be read
 
-def test_business_details_all_from_ringat(tel):
-    tel.biz.update(website_url="http://old.example.com", business_registration_identifier="Other"); tel.rep["phone_number"] = "+442071234567"; tel.address.iso_country = "CA"
-    x = regs(); assert x.count('<li class="bad">') == 4 and 'action="/numbers/business"' in x and 'name="use_case"' not in x and 'value="Mitch Sales LLC"' in x and "123456789" not in x
-    x = post("/numbers/business", **{**BIZ, "number": "12", "street": "PO Box 5", "website": "http://x.com"}); assert "Not sent. Check the EIN or DUNS number" in x and "PO box" in x and "https://" in x and not tel.made
-    assert "Business profile submitted. Status: Pending Review" in post("/numbers/business", **BIZ); b = tel.made["BUbiz0"]
-    assert b.status == "pending-review" and b.policy_sid == a.SECONDARY and sorted(r.object_sid for r in b.things.rows) == ["BUprofile", "IT1", "IT2", "RDnew"] and len(tel.profile_things.rows) == 3
+def test_information_twilio_already_approved_goes_straight_in(tel):
+    x = card(regs()); assert 'value="Mitch Sales LLC"' in x and "On file, ending in 6789" in x and "This is what Twilio has" in x
+    same = dict(CALLS, name="Mitch Sales LLC", id_type="EIN", number="", website="https://example.com", street="1 Main St", city="New York", state="NY", zip="10001", first="Mitch", last="M", phone="2125550123")
+    assert "Voice Integrity submitted. Status: Pending Review" in post("/numbers/integrity", **same) and not tel.made and vi(tel).status == "pending-review"
+    x = card(regs()); assert ">Pending Review</span>" in x and "24 to 48 business hours" in x and "<dd>Owners</dd>" in x and "<dd>Mitch Sales LLC</dd>" in x and "Ending in 6789" in x and "already submitted" in post("/numbers/integrity", **BIZ)
+
+def test_new_business_information_then_voice_integrity_by_itself(tel):
+    x = post("/numbers/integrity", **{**BIZ, "number": "12", "street": "PO Box 5", "website": "http://x.com", "volume": ""}); assert "Not submitted. Check the street address" in x and "EIN or DUNS" in x and "https://" in x and "call volume" in x and not tel.made
+    assert "Submitted. Status: Pending Review." in post("/numbers/integrity", **BIZ); b = tel.made["BUbiz0"]
+    assert b.status == "pending-review" and b.policy_sid == a.SECONDARY and sorted(r.object_sid for r in b.things.rows) == ["BUprofile", "IT1", "IT2", "RDnew"] and len(tel.profile_things.rows) == 3 and not vi(tel)
     assert tel.ends[0]["attributes"] == {"business_name": "Mitch Sales LLC", "business_identity": "direct_customer", "business_type": "Limited Liability Corporation", "business_industry": "REAL_ESTATE",
         "business_registration_identifier": "EIN", "business_registration_number": "123456789", "business_regions_of_operation": "USA_AND_CANADA", "website_url": "https://mitch.example.com", "social_media_profile_urls": ""}
     assert tel.ends[1]["attributes"]["phone_number"] == "+13055550123" and "123456789" not in str([tuple(r) for r in a.q("select * from kv")])                          # the EIN is not kept
-    x = regs(); assert "Waiting on business profile" in x and ">Pending Review</span>" in x and "Twilio usually takes 24 to 48 hours." in x and "Submitted Thu" in x.replace(time.strftime("Submitted %a", time.localtime()), "Submitted Thu") and "Real estate" in x and "ending in 6789" in x and "/numbers/business" not in x and "already reviewing" in post("/numbers/business", **BIZ)
+    x = card(regs()); assert ">Pending Review</span>" in x and "Business information: Pending Review" in x and "submits Voice Integrity by itself" in x and "<dd>5 Oak St</dd>" in x and "<dd>Real estate</dd>" in x and "<dd>Telemarketing</dd>" in x and "<form" not in x
     post("/numbers/register/shaken"); assert len(tel.profile_numbers.rows) == 4 and not b.nums.rows                                                                       # the rest stays on the main profile
-    b.status = "twilio-approved"; x = regs(); assert 'name="use_case"' in x and "https://mitch.example.com" in x and "/numbers/business" not in x
-    assert "Voice Integrity submitted. Status: Pending Review" in post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100", notes="Owners")
-    p = next(p for p in tel.products.values() if p.policy_sid == a.REGISTRATIONS["integrity"][1]); assert p.status == "pending-review" and "BUbiz0" in [r.object_sid for r in p.things.rows] and len(p.nums.rows) == len(b.nums.rows) == 4
+    a.finish_waiting(); assert not vi(tel)
+    b.status = "twilio-approved"; a.finish_waiting(); p = vi(tel); assert p.status == "pending-review" and "BUbiz0" in [r.object_sid for r in p.things.rows] and len(p.nums.rows) == len(b.nums.rows) == 4 and not a.get_kv("vi_wait")
+    assert tel.ends[-1]["attributes"] == {"use_case": "Telemarketing", "business_employee_count": "2", "average_business_day_call_volume": "80", "notes": "Owners"}
+    n = len(tel.ends); a.finish_waiting(); assert len(tel.ends) == n and "Voice Integrity: Pending Review" in card(regs())
+
+def test_waiting_voice_integrity_shows_a_refusal_and_never_runs_in_a_session(tel, monkeypatch):
+    post("/numbers/integrity", **BIZ); b = tel.made["BUbiz0"]; b.status = "twilio-approved"
+    monkeypatch.setattr(a, "live_session", lambda: {"id": 1}); a.finish_waiting(); assert not vi(tel); monkeypatch.undo(); monkeypatch.setattr(a, "client", tel)
+    make = tel.trusthub.v1.end_users.create.side_effect; tel.trusthub.v1.end_users.create.side_effect = Exception("Bad details"); assert "Twilio said: Bad details" in card(regs()) and a.get_kv("vi_wait")
+    tel.trusthub.v1.end_users.create.side_effect = make; x = card(regs()); assert "Bad details" not in x and vi(tel).status == "pending-review"
+
+def test_business_sent_by_the_last_version_still_gets_voice_integrity(tel):
+    post("/numbers/integrity", **BIZ); a.q("delete from kv where k='vi_wait'"); x = card(regs()); assert 'name="use_case"' in x and "<dd>5 Oak St</dd>" in x and "Saved." in post("/numbers/integrity", **CALLS) and a.get_kv("vi_wait")
+
+def test_business_information_fixed_and_sent_again(tel):
+    tel.evaluation = NS(status="noncompliant", results=[{"passed": False, "failure_reason": "x", "invalid": [{"failure_reason": "Address is not valid"}]}, {"passed": True}])
+    assert "Address is not valid." in post("/numbers/integrity", **BIZ) and tel.made["BUbiz0"].status == "draft" and not a.get_kv("vi_wait")
+    assert 'value="5 Oak St"' in card(regs()); tel.evaluation = NS(status="compliant", results=[]); post("/numbers/integrity", **BIZ); b = tel.made["BUbiz0"]; assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
+    b.status = "twilio-rejected"; x = card(regs()); assert ">Twilio Rejected</span>" in x and 'name="number"' in x; post("/numbers/integrity", **BIZ); assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
+    b.status = "twilio-approved"; a.q("delete from kv where k='vi_wait'"); post("/numbers/integrity", **{**BIZ, "city": "Tampa"}); assert len(tel.made) == 2 and a.get_kv("biz_sid") == "BUbiz1"      # approved cannot be edited: a new one
+
+@pytest.mark.parametrize("status", ["draft", "twilio-rejected"])
+def test_main_profile_finished_in_ringat(tel, status):
+    tel.profile.status = status; assert "Status: Pending Review" in post("/numbers/integrity", **BIZ)
+    assert tel.profile.status == "pending-review" and not tel.made and sorted(r.object_sid for r in tel.profile_things.rows) == ["IT1", "IT2", "RDnew"]
+    tel.profile.status = "twilio-approved"; a.finish_waiting(); assert vi(tel).status == "pending-review"
+
+def test_business_error_is_shown_and_no_profile(tel, monkeypatch):
+    tel.addresses.create.side_effect = Exception("Bad address"); assert "Twilio said: Bad address" in post("/numbers/integrity", **BIZ)
+    monkeypatch.setattr(a, "client", fake(profile=None)); assert "Saved, but not submitted" in post("/numbers/integrity", **BIZ) and "No app can do that step" in regs() and 'value="5 Oak St"' in regs()
 
 def test_statuses_are_twilios_own(tel):
-    post("/numbers/register/integrity", use_case="Telemarketing", employees="2", volume="80", notes="Owners"); p = next(iter(tel.products.values()))
+    post("/numbers/register/integrity", **CALLS); p = vi(tel)
     for status, label in a.REG_STATUS.items():
         p.status = status; x = regs(); assert f">{label}</span>" in x and x.count("Not started") == 2
         assert ("24 to 48 business hours" in x) == (status in ("pending-review", "in-review")) and ("<dd>Owners</dd>" in x) == (status not in ("draft", "twilio-rejected"))
     p.status = "in-review"; assert "longer than usual" not in regs(); a.set_kv(f"sent_{p.sid}", time.time() - 6 * 86400); assert "longer than usual" in regs()
-
-def test_business_details_fixed_and_sent_again(tel):
-    tel.biz["website_url"] = ""; tel.evaluation = NS(status="noncompliant", results=[{"passed": False, "failure_reason": "x", "invalid": [{"failure_reason": "Address is not valid"}]}, {"passed": True}])
-    assert "Address is not valid." in post("/numbers/business", **BIZ) and tel.made["BUbiz0"].status == "draft"
-    x = regs(); assert 'value="5 Oak St"' in x and 'action="/numbers/business"' in x
-    tel.evaluation = NS(status="compliant", results=[]); post("/numbers/business", **BIZ); b = tel.made["BUbiz0"]; assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
-    b.status = "twilio-rejected"; assert "Twilio Rejected" in regs(); post("/numbers/business", **BIZ); assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
-
-@pytest.mark.parametrize("status", ["draft", "twilio-rejected"])
-def test_main_profile_finished_in_ringat(tel, status):
-    tel.profile.status = status; assert 'action="/numbers/business"' in regs(); assert "Business profile submitted. Status: Pending Review" in post("/numbers/business", **BIZ)
-    assert tel.profile.status == "pending-review" and not tel.made and sorted(r.object_sid for r in tel.profile_things.rows) == ["IT1", "IT2", "RDnew"]
-
-def test_business_error_is_shown_and_no_profile(tel, monkeypatch):
-    tel.biz["website_url"] = ""; tel.addresses.create.side_effect = Exception("Bad address"); assert "Twilio said: Bad address" in post("/numbers/business", **BIZ)
-    monkeypatch.setattr(a, "client", fake(profile=None)); assert "Start your main Business Profile" in post("/numbers/business", **BIZ) and "No app can do that step" in regs()
 
 def test_registration_can_be_retried_after_an_error(tel):
     make = tel.trusthub.v1.end_users.create; tel.trusthub.v1.end_users.create = MagicMock(side_effect=Exception("Bad details"))
