@@ -1922,7 +1922,14 @@ REGISTRATIONS = {   # Twilio's fixed policy ids
     "cnam": ("Caller ID name", "RNf3db3cd1fe25fcfd3c3ded065c8fea53")}
 REG_STATUS = {"twilio-approved": "Approved", "in-review": "Twilio is reviewing it", "pending-review": "Waiting for Twilio to review it",
               "draft": "Started, not sent yet", "twilio-rejected": "Rejected"}
-USE_CASES = ("Telemarketing", "Lead Generation", "Lead Management", "Outbound Dialer", "Appointment Scheduling", "Customer Support")
+USE_CASES = {   # every use case Twilio accepts for Voice Integrity, spelled its way
+    "Sales calls": ("Telemarketing", "Lead Generation", "Lead Management", "Lead Nurturing", "Lead Alerts", "Lead Distribution", "Outbound Dialer",
+                    "Appointment Scheduling", "Appointment Reminders", "Marketing Events", "Customer Support"),
+    "Everything else": ("Abandoned Cart", "Asset Management", "Automated Support", "Call Tracking", "Click to Call", "Contact Tracing", "Contactless Delivery",
+                        "Dating/Social", "Delivery Notifications", "Distance Learning", "Emergency Notifications", "Employee Notifications", "Exam Proctoring",
+                        "Field Notifications", "First Responder", "Fraud Alerts", "Group Messaging", "Identify & Verification", "Intelligent Routing", "Mass Alerts",
+                        "Meetings/Collaboration", "Order Notifications", "Pharmacy", "Phone System", "Purchase Confirmation", "Remote appointments", "Rewards Program",
+                        "Self-Service", "Service Alerts", "Shift Management", "Survey/Research", "Telehealth", "Therapy (Individual+Group)", "Tutoring")}
 
 
 @app.template_filter("tel")
@@ -2111,13 +2118,178 @@ def trust():
     return client.trusthub.v1
 
 
-def registration_state():
-    profiles = trust().customer_profiles.list(limit=50)
+def registration_state(profiles=None):
+    profiles = trust().customer_profiles.list(limit=50) if profiles is None else profiles
     order = {k: i for i, k in enumerate(REG_STATUS)}
     best = lambda xs: min(xs, key=lambda x: order.get(x.status, 9), default=None)
     products = trust().trust_products.list(limit=200)
     known = [p for p in profiles if p.sid == get_kv("profile_sid") and p.status == "twilio-approved"]
-    return best(known or profiles), {k: best([p for p in products if p.policy_sid == policy]) for k, (_, policy) in REGISTRATIONS.items()}
+    return best(known or [p for p in profiles if p.sid != get_kv("biz_sid")]), {k: best([p for p in products if p.policy_sid == policy]) for k, (_, policy) in REGISTRATIONS.items()}
+
+
+SECONDARY = "RNdfbf3fae0e1107f8aded0e7cead80bf5"      # Twilio's policy for a business profile an app can create, under your main one
+BIZ_TYPES = ("Limited Liability Corporation", "Corporation", "Sole Proprietorship", "Partnership", "Co-operative", "Non-profit Corporation")
+BIZ_INDUSTRIES = ("AGRICULTURE AUTOMOTIVE BANKING CONSUMER EDUCATION ELECTRONICS ENERGY ENGINEERING FAST_MOVING_CONSUMER_GOODS FINANCIAL FINTECH FOOD_AND_BEVERAGE "
+                  "GOVERNMENT HEALTHCARE HOSPITALITY INSURANCE JEWELRY LEGAL MANUFACTURING MEDIA NOT_FOR_PROFIT OIL_AND_GAS ONLINE RAW_MATERIALS REAL_ESTATE RELIGION "
+                  "RETAIL TECHNOLOGY TELECOMMUNICATIONS TRANSPORTATION TRAVEL").split()
+BIZ_REGIONS = ("USA_AND_CANADA", "LATIN_AMERICA", "EUROPE", "ASIA", "AFRICA", "AUSTRALIA")
+BIZ_POSITIONS = ("CEO", "CFO", "Director", "GM", "VP", "General Counsel", "Other")
+BIZ_FIELDS = "name type industry id_type website region street street2 city state zip first last title position email phone".split()     # the EIN itself is never kept
+
+
+def read_profile(sid):
+    """(business details, contacts, address) on a Business Profile, or None if it cannot be read."""
+    info, reps, address = {}, [], None
+    try:
+        for e in trust().customer_profiles(sid).customer_profiles_entity_assignments.list(limit=50):
+            if e.object_sid.startswith("IT"):
+                u = trust().end_users(e.object_sid).fetch()
+                if u.type == "customer_profile_business_information":
+                    info = u.attributes or {}
+                elif str(u.type).startswith("authorized_representative"):
+                    reps.append(u.attributes or {})
+            elif e.object_sid.startswith("RD"):
+                ids = (trust().supporting_documents(e.object_sid).fetch().attributes or {}).get("address_sids") or []
+                for a in [ids] if isinstance(ids, str) else ids:
+                    address = client.addresses(a).fetch()
+    except Exception:
+        log.exception("could not read the business profile")
+        return None
+    return info, reps, address
+
+
+def us_rep(reps):
+    return next((r for r in reps if re.fullmatch(r"\+1\d{10}", str(r.get("phone_number") or ""))), reps[0] if reps else {})
+
+
+def profile_checks(details):
+    """What Twilio needs on the Business Profile before it accepts Voice Integrity: [(what, value or "", ok, what is wrong)].
+    None if it could not be read, so the page never calls something missing that it could not see."""
+    if not details or not details[0]:
+        return None
+    info, reps, address = details
+    text = lambda k: str(info.get(k) or "").strip()
+    kind, number, site = text("business_registration_identifier"), text("business_registration_number"), text("website_url")
+    rep = us_rep(reps)
+    place = ", ".join(str(x) for x in (address.street, address.city, address.region, address.postal_code) if x) if address else ""
+    return [("Legal business name", text("business_name"), bool(text("business_name")), "Needed, exactly as it is registered."),
+            ("EIN or DUNS number", f"{kind}, ending in {number[-4:]}" if number else "", bool(re.search("EIN|DUNS", kind, re.I) and re.fullmatch(r"\d{2}-?\d{7}", number)),
+             "Has to be an EIN or a DUNS number, with 9 digits."),
+            ("US business address", place, bool(address and address.iso_country == "US" and all((address.street, address.city, address.region, address.postal_code))),
+             "Has to be a full street address in the US."),
+            ("Contact person with a US phone", " ".join(str(rep.get(k) or "") for k in ("first_name", "last_name", "phone_number")).strip(),
+             bool(re.fullmatch(r"\+1\d{10}", str(rep.get("phone_number") or ""))), "Has to have a US phone number."),
+            ("Website", site, site.lower().startswith("https://"), "Has to start with https://.")]
+
+
+def form_values(details):
+    """What to fill the business form in with: what you typed last time, or else what Twilio already has."""
+    if saved := get_kv("biz_form"):
+        return json.loads(saved)
+    info, reps, address = details or ({}, [], None)
+    rep = us_rep(reps)
+    v = {k: info.get(t) for k, t in dict(name="business_name", type="business_type", industry="business_industry", id_type="business_registration_identifier",
+                                         website="website_url", region="business_regions_of_operation").items()}
+    v.update({k: rep.get(t) for k, t in dict(first="first_name", last="last_name", title="business_title", position="job_position", email="email", phone="phone_number").items()})
+    if address:
+        v.update(street=address.street, street2=getattr(address, "street_secondary", ""), city=address.city, state=address.region, zip=address.postal_code)
+    return {k: str(x or "") for k, x in v.items()}
+
+
+def check_business(f):
+    """(cleaned form, what is wrong with it)."""
+    v = {k: " ".join(f.get(k, "").split())[:200] for k in BIZ_FIELDS + ["number"]}
+    v["number"], v["state"], v["phone"] = re.sub(r"[\s-]", "", v["number"]), norm_state(v["state"]), norm_phone(v["phone"]) or ""
+    if v["website"] and "://" not in v["website"]:
+        v["website"] = "https://" + v["website"]
+    wrong = [msg for ok, msg in [
+        (v["name"], "the legal business name"), (v["type"] in BIZ_TYPES, "the business type"), (v["industry"] in BIZ_INDUSTRIES, "the industry"),
+        (v["id_type"] in ("EIN", "DUNS") and re.fullmatch(r"\d{9}", v["number"]), "the EIN or DUNS number, which has 9 digits"),
+        (re.fullmatch(r"https://[^\s/]+\.[^\s/]+(/\S*)?", v["website"], re.I), "the website, which has to start with https://"), (v["region"] in BIZ_REGIONS, "where you do business"),
+        (v["street"] and not re.search(r"\bp\.?\s*o\.?\s*box\b", v["street"], re.I), "the street address, which cannot be a PO box"), (v["city"], "the city"), (v["state"], "the state"),
+        (re.fullmatch(r"\d{5}(-\d{4})?", v["zip"]), "the ZIP code"), (v["first"] and v["last"], "the contact's first and last name"), (v["title"], "the contact's job title"),
+        (v["position"] in BIZ_POSITIONS, "the contact's position"), (re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v["email"]), "the contact's email"), (v["phone"], "the contact's US phone number")] if not ok]
+    return v, wrong
+
+
+def business_profile(profiles):
+    """The business profile RingAt sent to Twilio, if there is one."""
+    return next((p for p in profiles if p.sid == get_kv("biz_sid")), None) if get_kv("biz_sid") else None
+
+
+def can_edit(p):
+    return p.status in ("draft", "twilio-rejected")
+
+
+def evaluation_problems(sid, policy):
+    """What Twilio's own check says is wrong, before anything is sent for review."""
+    try:
+        r = trust().customer_profiles(sid).customer_profiles_evaluations.create(policy_sid=policy)
+    except Exception:
+        log.exception("could not run Twilio's check")          # a person at Twilio reviews it anyway
+        return []
+    if r.status != "noncompliant":
+        return []
+    out = []
+    for x in r.results or []:
+        if not x.get("passed"):
+            out += [str(i.get("failure_reason") or i.get("friendly_name")) for i in x.get("invalid") or []] or [str(x.get("failure_reason") or x.get("friendly_name"))]
+    return list(dict.fromkeys(out)) or ["Twilio did not say what is missing."]
+
+
+@app.post("/numbers/business")
+def send_business():
+    v, wrong = check_business(request.form)
+    set_kv("biz_form", json.dumps({k: v[k] for k in BIZ_FIELDS}))
+    if wrong:
+        return back("Not sent. Check " + "; ".join(wrong) + ".")
+    try:
+        with lock:
+            profiles = trust().customer_profiles.list(limit=50)
+            main, biz = registration_state(profiles)[0], business_profile(profiles)
+            if not main:
+                return back("Start your main Business Profile on Twilio's site first. Twilio does not let any app do that one step.")
+            if not can_edit(main) and main.status != "twilio-approved":
+                return back("Twilio is still reviewing your Business Profile.")
+            if main.status == "twilio-approved" and biz and not can_edit(biz):
+                return back("Your business details are already approved." if biz.status == "twilio-approved" else "Twilio is already reviewing your business details.")
+            p = main if can_edit(main) else biz               # a draft or rejected one is fixed; an approved one cannot be changed, so a second one goes under it
+            if not p:
+                p = trust().customer_profiles.create(friendly_name=f"RingAt {v['name']}"[:64], email=v["email"], policy_sid=SECONDARY)
+                set_kv("biz_sid", p.sid)
+            links = trust().customer_profiles(p.sid).customer_profiles_entity_assignments
+            old, identity = [], "direct_customer"
+            for e in links.list(limit=50):
+                if e.object_sid.startswith("RD"):
+                    old.append(e.sid)
+                elif e.object_sid.startswith("IT"):
+                    u = trust().end_users(e.object_sid).fetch()
+                    if u.type == "customer_profile_business_information":
+                        identity = (u.attributes or {}).get("business_identity") or identity
+                    if u.type in ("customer_profile_business_information", "authorized_representative_1"):
+                        old.append(e.sid)
+            more = {"street_secondary": v["street2"]} if v["street2"] else {}
+            place = client.addresses.create(customer_name=v["name"], street=v["street"], city=v["city"], region=v["state"], postal_code=v["zip"], iso_country="US", **more)
+            new = [trust().supporting_documents.create(friendly_name="RingAt business address", type="customer_profile_address", attributes={"address_sids": place.sid}),
+                   trust().end_users.create(friendly_name="RingAt business details", type="customer_profile_business_information", attributes={
+                       "business_name": v["name"], "business_identity": identity, "business_type": v["type"], "business_industry": v["industry"],
+                       "business_registration_identifier": v["id_type"], "business_registration_number": v["number"],
+                       "business_regions_of_operation": v["region"], "website_url": v["website"], "social_media_profile_urls": ""}),
+                   trust().end_users.create(friendly_name="RingAt contact person", type="authorized_representative_1", attributes={
+                       "first_name": v["first"], "last_name": v["last"], "email": v["email"], "phone_number": v["phone"], "business_title": v["title"], "job_position": v["position"]})]
+            for sid in old:                                    # only once every new piece exists
+                links(sid).delete()
+            for x in new:
+                links.create(object_sid=x.sid)
+            if p.sid != main.sid and main.sid not in {e.object_sid for e in links.list(limit=50)}:
+                links.create(object_sid=main.sid)
+            if bad := evaluation_problems(p.sid, p.policy_sid):
+                return back("Not sent yet. Twilio's check says: " + " ".join(b.rstrip(".") + "." for b in bad))
+            trust().customer_profiles(p.sid).update(status="pending-review")
+    except Exception as e:
+        log.exception("business details failed")
+        return back(f"Your business details did not go through. Twilio said: {getattr(e, 'msg', e)}")
+    return back("Business details sent to Twilio for review. This often takes 1 to 2 days. Then come back here and register Voice Integrity.")
 
 
 def add_numbers(assignments, sids):
@@ -2132,12 +2304,12 @@ def refuses_numbers(e):
     return "not eligible for ChannelEndpointAssignment" in str(getattr(e, "msg", e))
 
 
-def profile_with_numbers(sids):
+def profile_with_numbers(sids, first=""):
     """Put the numbers on an approved profile. Some kinds of profile do not take numbers, so try each approved one.
     Returns (profile, None), or (None, a profile that refused)."""
     refused = None
     approved = [p for p in trust().customer_profiles.list(limit=50) if p.status == "twilio-approved"]
-    for p in sorted(approved, key=lambda p: p.sid != get_kv("profile_sid")):
+    for p in sorted(approved, key=lambda p: (p.sid != first, p.sid != get_kv("profile_sid"), p.sid == get_kv("biz_sid"))):
         try:
             add_numbers(trust().customer_profiles(p.sid).customer_profiles_channel_endpoint_assignment, sids)
         except TwilioRestException as e:
@@ -2145,17 +2317,24 @@ def profile_with_numbers(sids):
                 raise
             refused = p
             continue
-        set_kv("profile_sid", p.sid)
+        if p.sid != first:
+            set_kv("profile_sid", p.sid)
         return p, None
     return None, refused
 
 
 @app.get("/numbers/registrations")
 def registrations():
-    error, profile, regs = "", None, []
+    error, profile, regs, checks, biz, form, values = "", None, [], None, None, False, {}
     own = {r["sid"]: r["phone"] for r in q("select sid, phone from numbers")}
     try:
-        profile, products = registration_state()
+        profiles = trust().customer_profiles.list(limit=50)
+        (profile, products), biz = registration_state(profiles), business_profile(profiles)
+        if profile and (not products["integrity"] or products["integrity"].status not in ("twilio-approved", "in-review", "pending-review")):
+            details = read_profile((biz if biz and biz.status == "twilio-approved" else profile).sid)
+            checks = profile_checks(details) if profile.status == "twilio-approved" else None
+            form = can_edit(profile) or profile.status == "twilio-approved" and (can_edit(biz) if biz else not checks or not all(c[2] for c in checks))
+            values = form_values(details) if form else {}
         for k, (name, _) in REGISTRATIONS.items():
             p, on = products[k], 0
             if p:
@@ -2168,7 +2347,9 @@ def registrations():
     except Exception as e:
         log.exception("could not read registrations")
         error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
-    return render_template("registrations.html", error=error, profile=profile, plabel=REG_STATUS.get(profile.status, profile.status) if profile else "", regs=regs, uses=USE_CASES)
+    return render_template("registrations.html", error=error, profile=profile, plabel=REG_STATUS.get(profile.status, profile.status) if profile else "", regs=regs, uses=USE_CASES, checks=checks,
+                           biz=biz, blabel=REG_STATUS.get(biz.status, biz.status) if biz else "", form=form, v=values, states=sorted(STATE_TZ), types=BIZ_TYPES, industries=BIZ_INDUSTRIES,
+                           regions=BIZ_REGIONS, positions=BIZ_POSITIONS)
 
 
 @app.post("/numbers/register/<kind>")
@@ -2177,21 +2358,26 @@ def register(kind):
         abort(404)
     f, (name, policy) = request.form, REGISTRATIONS[kind]
     display = " ".join(f.get("display", "").split())
+    notes = " ".join(f.get("notes", "").split())[:500]
     try:
         with lock:
-            profile, products = registration_state()
+            profiles = trust().customer_profiles.list(limit=50)
+            (profile, products), biz = registration_state(profiles), business_profile(profiles)
             if not profile or profile.status != "twilio-approved":
                 return back("Twilio has to approve your Business Profile first.")
             p = products[kind] if products[kind] and products[kind].status != "twilio-rejected" else None
             sent = p and p.status != "draft"
             if not sent and kind == "cnam" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9., ]{0,14}", display):
                 return back("Not sent. The name can be up to 15 letters, numbers, spaces, periods and commas, and starts with a letter.")
-            if not sent and kind == "integrity" and not (f.get("use_case") in USE_CASES and re.fullmatch(r"[1-9]\d{0,6}", f.get("employees", "")) and re.fullmatch(r"[1-9]\d{0,6}", f.get("volume", ""))):
+            if not sent and kind == "integrity" and not (any(f.get("use_case") in g for g in USE_CASES.values()) and re.fullmatch(r"[1-9]\d{0,6}", f.get("employees", "")) and re.fullmatch(r"[1-9]\d{0,6}", f.get("volume", ""))):
                 return back("Not sent. Pick what the calls are for, and enter whole numbers for employees and calls a day.")
             sids = [r["sid"] for r in q("select * from numbers") if kind != "cnam" or r["phone"][2:5] not in TOLL_FREE]
             if not sids:
                 return back("You need a phone number first.")
-            profile, refused = profile_with_numbers(sids)
+            first = biz.sid if kind == "integrity" and biz and biz.status == "twilio-approved" else ""
+            if first and sent and first not in {e.object_sid for e in trust().trust_products(p.sid).trust_products_entity_assignments.list(limit=50)}:
+                first = ""                                     # it was registered with the main profile, so new numbers go there too
+            profile, refused = profile_with_numbers(sids, first)
             if not profile:
                 return back(f"Twilio will not let phone numbers be added to your profile {refused.friendly_name} ({refused.sid}). "
                             "This can happen when it is an individual profile and not a business one. Ask Twilio support, and include that code.")
@@ -2199,6 +2385,8 @@ def register(kind):
                 p = trust().trust_products.create(friendly_name=f"RingAt {name}", email=profile.email, policy_sid=policy)
             box = trust().trust_products(p.sid)
             if not sent:
+                for old in [e for e in box.trust_products_entity_assignments.list(limit=50) if e.object_sid.startswith("BU") and e.object_sid != profile.sid]:
+                    box.trust_products_entity_assignments(old.sid).delete()      # an earlier try used another profile
                 linked = {e.object_sid for e in box.trust_products_entity_assignments.list(limit=50)}
                 if profile.sid not in linked:
                     box.trust_products_entity_assignments.create(object_sid=profile.sid)
@@ -2207,7 +2395,7 @@ def register(kind):
                         box.trust_products_entity_assignments(old.sid).delete()
                     info = (dict(type="cnam_information", attributes={"cnam_display_name": display}) if kind == "cnam" else
                             dict(type="voice_integrity_information", attributes={"use_case": f["use_case"], "business_employee_count": f["employees"],
-                                                                                "average_business_day_call_volume": f["volume"], "notes": ""}))
+                                                                                "average_business_day_call_volume": f["volume"], "notes": notes}))
                     user = trust().end_users.create(friendly_name=f"RingAt {name}", **info)
                     box.trust_products_entity_assignments.create(object_sid=user.sid)
             try:
