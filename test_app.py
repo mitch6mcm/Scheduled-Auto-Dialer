@@ -605,6 +605,9 @@ def test_business_error_is_shown_and_no_profile(tel, monkeypatch):
     tel.addresses.create.side_effect = Exception("Bad address"); assert "Twilio said: Bad address" in post("/numbers/integrity", **BIZ)
     monkeypatch.setattr(a, "client", fake(profile=None)); assert "Saved, but not submitted" in post("/numbers/integrity", **BIZ) and "No app can do that step" in regs() and 'value="5 Oak St"' in regs()
 
+def test_logo_goes_home():
+    x = web.get("/", **AUTH).text; assert '<a id="home" href="/"' in x and x.index('id="home"') < x.index("RingAt</a>") < x.index('data-tab="campaigns"')
+
 def test_statuses_are_twilios_own(tel):
     post("/numbers/register/integrity", **CALLS); p = vi(tel)
     for status, label in a.REG_STATUS.items():

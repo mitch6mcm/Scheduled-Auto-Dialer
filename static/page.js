@@ -12,6 +12,8 @@ function screen() {
   }
   if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') fill('musicbox', '/music/status'); else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
+// The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
+$('home').addEventListener('click', e => { if (call) { e.preventDefault(); location.hash = 'campaigns'; } });
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
   screen(); scrollTo(0, 0);
