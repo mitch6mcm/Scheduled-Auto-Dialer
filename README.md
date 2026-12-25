@@ -84,7 +84,7 @@ Under **Settings**, open **Manage phone numbers**.
 - **Buy and release** US numbers on your Twilio account.
 - **Pools** spread calls evenly: each call uses the number that dialed least in the last 24 hours. With area matching on, a number with the lead's area code is used first, then one from the same state, then any. Pick a default pool, or one for each campaign.
 - **Callbacks** connects people who call a number back to the phone confirmed under **Mobile**, and lets them press 9 to stop getting calls. Turn it on for every number you call from: US rules expect the number you show to be one people can call back.
-- **Registrations** sends STIR/SHAKEN, Voice Integrity and caller ID name to Twilio, and shows their status. Your business details for Voice Integrity (EIN or DUNS number, US address, https website, contact person) are filled in and sent from here too. RingAt does not keep the EIN. Only two things are on Twilio's site: starting your very first Business Profile, once, and Branded Calling.
+- **Registrations** sends SHAKEN/STIR, Voice Integrity and CNAM (caller ID name) to Twilio. It shows Twilio's own status for each one (Draft, Pending Review, In Review, Twilio Approved or Twilio Rejected), when it was submitted, and how long reviews usually take. Your business details for Voice Integrity (EIN or DUNS number, US address, https website, contact person) are filled in and sent from here too. RingAt does not keep the EIN. Only two things are on Twilio's site: starting your very first Business Profile, once, and Branded Calling.
 - Reminder calls to your own mobile always come from the main number, `TWILIO_NUMBER`.
 
 ## Mobile calls

@@ -529,13 +529,13 @@ def test_callbacks(tel, computer):
 
 def test_registrations(tel):
     get = lambda: web.get("/numbers/registrations", **AUTH).text
-    assert get().count("Not registered") == 3 and "sent to Twilio" in post("/numbers/register/shaken")
+    assert get().count("Not started") == 3 and "SHAKEN/STIR submitted. Status: Pending Review" in post("/numbers/register/shaken")
     sh = next(iter(tel.products.values())); assert sh.status == "pending-review" and [r.object_sid for r in sh.things.rows] == ["BUprofile"] and len(sh.nums.rows) == 4 and not tel.ends
     assert "Not sent" in post("/numbers/register/cnam", display="1 Bad Name!") and "Not sent" in post("/numbers/register/integrity", use_case="x", employees="1", volume="5") and len(tel.products) == 1
     tel.owned["+18005550199"] = NS(phone_number="+18005550199", sid="PNtollfree", voice_url=""); a.sync_numbers()
     post("/numbers/register/cnam", display="Mitch Sales"); assert tel.ends[0]["attributes"] == {"cnam_display_name": "Mitch Sales"} and len(list(tel.products.values())[1].nums.rows) == 4      # no toll-free
     post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100"); assert tel.ends[1]["type"] == "voice_integrity_information"
-    sh.status = "twilio-approved"; assert "4 of 5 numbers added" in get() and "Added 1 number to STIR/SHAKEN" in post("/numbers/register/shaken") and len(sh.nums.rows) == 5 and sh.status == "twilio-approved" and len(tel.products) == 3
+    sh.status = "twilio-approved"; assert "4 of 5 numbers added" in get() and "Added 1 number to SHAKEN/STIR" in post("/numbers/register/shaken") and len(sh.nums.rows) == 5 and sh.status == "twilio-approved" and len(tel.products) == 3
 
 def test_integrity_sends_everything_twilio_asks_for(tel):
     x = web.get("/numbers/registrations", **AUTH).text; assert "Therapy (Individual+Group)" in x and 'name="notes"' in x and sum(map(len, a.USE_CASES.values())) == len({u for g in a.USE_CASES.values() for u in g}) == 45
@@ -548,34 +548,41 @@ BIZ = dict(name="Mitch Sales LLC", type="Limited Liability Corporation", industr
 def regs(): return web.get("/numbers/registrations", **AUTH).text
 
 def test_good_profile_needs_no_form(tel):
-    x = regs(); assert "Your business details:" in x and "ending in 6789" in x and "123456789" not in x and "1 Main St, New York, NY, 10001" in x and "/numbers/business" not in x and 'name="use_case"' in x
-    tel.trusthub.v1.end_users.side_effect = Exception("boom"); x = regs(); assert x.count("Not registered") == 3 and "missing" not in x and 'name="use_case"' in x      # never says missing when it cannot see
+    x = regs(); assert "Business details</summary>" in x and "ending in 6789" in x and "123456789" not in x and "1 Main St, New York, NY, 10001" in x and "/numbers/business" not in x and 'name="use_case"' in x
+    tel.trusthub.v1.end_users.side_effect = Exception("boom"); x = regs(); assert x.count("Not started") == 3 and "missing" not in x and 'name="use_case"' in x      # never says missing when it cannot see
 
 def test_business_details_all_from_ringat(tel):
     tel.biz.update(website_url="http://old.example.com", business_registration_identifier="Other"); tel.rep["phone_number"] = "+442071234567"; tel.address.iso_country = "CA"
     x = regs(); assert x.count('<li class="bad">') == 4 and 'action="/numbers/business"' in x and 'name="use_case"' not in x and 'value="Mitch Sales LLC"' in x and "123456789" not in x
     x = post("/numbers/business", **{**BIZ, "number": "12", "street": "PO Box 5", "website": "http://x.com"}); assert "Not sent. Check the EIN or DUNS number" in x and "PO box" in x and "https://" in x and not tel.made
-    assert "sent to Twilio for review" in post("/numbers/business", **BIZ); b = tel.made["BUbiz0"]
+    assert "Business profile submitted. Status: Pending Review" in post("/numbers/business", **BIZ); b = tel.made["BUbiz0"]
     assert b.status == "pending-review" and b.policy_sid == a.SECONDARY and sorted(r.object_sid for r in b.things.rows) == ["BUprofile", "IT1", "IT2", "RDnew"] and len(tel.profile_things.rows) == 3
     assert tel.ends[0]["attributes"] == {"business_name": "Mitch Sales LLC", "business_identity": "direct_customer", "business_type": "Limited Liability Corporation", "business_industry": "REAL_ESTATE",
         "business_registration_identifier": "EIN", "business_registration_number": "123456789", "business_regions_of_operation": "USA_AND_CANADA", "website_url": "https://mitch.example.com", "social_media_profile_urls": ""}
     assert tel.ends[1]["attributes"]["phone_number"] == "+13055550123" and "123456789" not in str([tuple(r) for r in a.q("select * from kv")])                          # the EIN is not kept
-    x = regs(); assert "Opens when Twilio approves" in x and "/numbers/business" not in x and "already reviewing" in post("/numbers/business", **BIZ)
+    x = regs(); assert "Waiting on business profile" in x and ">Pending Review</span>" in x and "Twilio usually takes 24 to 48 hours." in x and "Submitted Thu" in x.replace(time.strftime("Submitted %a", time.localtime()), "Submitted Thu") and "Real estate" in x and "ending in 6789" in x and "/numbers/business" not in x and "already reviewing" in post("/numbers/business", **BIZ)
     post("/numbers/register/shaken"); assert len(tel.profile_numbers.rows) == 4 and not b.nums.rows                                                                       # the rest stays on the main profile
     b.status = "twilio-approved"; x = regs(); assert 'name="use_case"' in x and "https://mitch.example.com" in x and "/numbers/business" not in x
-    assert "sent to Twilio" in post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100", notes="Owners")
+    assert "Voice Integrity submitted. Status: Pending Review" in post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100", notes="Owners")
     p = next(p for p in tel.products.values() if p.policy_sid == a.REGISTRATIONS["integrity"][1]); assert p.status == "pending-review" and "BUbiz0" in [r.object_sid for r in p.things.rows] and len(p.nums.rows) == len(b.nums.rows) == 4
+
+def test_statuses_are_twilios_own(tel):
+    post("/numbers/register/integrity", use_case="Telemarketing", employees="2", volume="80", notes="Owners"); p = next(iter(tel.products.values()))
+    for status, label in a.REG_STATUS.items():
+        p.status = status; x = regs(); assert f">{label}</span>" in x and x.count("Not started") == 2
+        assert ("24 to 48 business hours" in x) == (status in ("pending-review", "in-review")) and ("<dd>Owners</dd>" in x) == (status not in ("draft", "twilio-rejected"))
+    p.status = "in-review"; assert "longer than usual" not in regs(); a.set_kv(f"sent_{p.sid}", time.time() - 6 * 86400); assert "longer than usual" in regs()
 
 def test_business_details_fixed_and_sent_again(tel):
     tel.biz["website_url"] = ""; tel.evaluation = NS(status="noncompliant", results=[{"passed": False, "failure_reason": "x", "invalid": [{"failure_reason": "Address is not valid"}]}, {"passed": True}])
     assert "Address is not valid." in post("/numbers/business", **BIZ) and tel.made["BUbiz0"].status == "draft"
     x = regs(); assert 'value="5 Oak St"' in x and 'action="/numbers/business"' in x
     tel.evaluation = NS(status="compliant", results=[]); post("/numbers/business", **BIZ); b = tel.made["BUbiz0"]; assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
-    b.status = "twilio-rejected"; assert "Fix the details below" in regs(); post("/numbers/business", **BIZ); assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
+    b.status = "twilio-rejected"; assert "Twilio Rejected" in regs(); post("/numbers/business", **BIZ); assert len(tel.made) == 1 and len(b.things.rows) == 4 and b.status == "pending-review"
 
 @pytest.mark.parametrize("status", ["draft", "twilio-rejected"])
 def test_main_profile_finished_in_ringat(tel, status):
-    tel.profile.status = status; assert 'action="/numbers/business"' in regs(); assert "sent to Twilio for review" in post("/numbers/business", **BIZ)
+    tel.profile.status = status; assert 'action="/numbers/business"' in regs(); assert "Business profile submitted. Status: Pending Review" in post("/numbers/business", **BIZ)
     assert tel.profile.status == "pending-review" and not tel.made and sorted(r.object_sid for r in tel.profile_things.rows) == ["IT1", "IT2", "RDnew"]
 
 def test_business_error_is_shown_and_no_profile(tel, monkeypatch):
@@ -589,7 +596,7 @@ def test_registration_can_be_retried_after_an_error(tel):
 
 def test_registration_needs_business_profile(monkeypatch):
     c = fake(profile="pending-review"); monkeypatch.setattr(a, "client", c); a.sync_numbers()
-    assert "approve your Business Profile first" in post("/numbers/register/shaken") and not c.products and "Register</button>" not in web.get("/numbers/registrations", **AUTH).text
+    assert "approve your Business Profile first" in post("/numbers/register/shaken") and not c.products and "Submit for review</button>" not in web.get("/numbers/registrations", **AUTH).text
     monkeypatch.setattr(a, "client", fake(profile=None)); x = web.get("/numbers/registrations", **AUTH).text; assert "Not started" in x
     c.trusthub.v1.customer_profiles.list.side_effect = Exception("boom"); monkeypatch.setattr(a, "client", c); assert "Could not read" in web.get("/numbers/registrations", **AUTH).text; a.q("delete from numbers")
 
@@ -611,7 +618,7 @@ def test_profile_that_refuses_numbers(tel):
 
 def test_other_registrations_still_report_a_refusal(tel):
     post("/numbers/register/cnam", display="Mitch"); next(iter(tel.products.values())).nums.refuse = True
-    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "Caller ID name did not go through" in post("/numbers/register/cnam")
+    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "CNAM did not go through" in post("/numbers/register/cnam")
 
 def test_list_csv_file():
     raw = "Phone,Name,Notes\n2125550111,Ann <b>,=1+1\n2125550111,Ann again,dup\nbad,Nobody,x\n"

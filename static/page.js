@@ -371,6 +371,7 @@ $('dash').addEventListener('click', e => {
   const a = e.target.closest('[data-area]');
   if (a) { $('ba').value = a.dataset.area; $('bs').value = ''; }
   if (a || e.target.id === 'bgo') findNumbers();
+  if (e.target.id === 'regnow') { e.target.disabled = true; e.target.textContent = 'Checking'; fill('regbox', '/numbers/registrations'); }
 });
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 

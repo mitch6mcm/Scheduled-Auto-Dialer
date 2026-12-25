@@ -1917,11 +1917,15 @@ def confirm_phone():
 # ---------- phone number pages ----------
 TOLL_FREE = ("800", "888", "877", "866", "855", "844", "833")
 REGISTRATIONS = {   # Twilio's fixed policy ids
-    "shaken": ("STIR/SHAKEN", "RN7a97559effdf62d00f4298208492a5ea"),
+    "shaken": ("SHAKEN/STIR", "RN7a97559effdf62d00f4298208492a5ea"),
     "integrity": ("Voice Integrity", "RN5b3660f9598883b1df4e77f77acefba0"),
-    "cnam": ("Caller ID name", "RNf3db3cd1fe25fcfd3c3ded065c8fea53")}
-REG_STATUS = {"twilio-approved": "Approved", "in-review": "Twilio is reviewing it", "pending-review": "Waiting for Twilio to review it",
-              "draft": "Started, not sent yet", "twilio-rejected": "Rejected"}
+    "cnam": ("CNAM", "RNf3db3cd1fe25fcfd3c3ded065c8fea53")}
+REG_STATUS = {"twilio-approved": "Twilio Approved", "in-review": "In Review", "pending-review": "Pending Review", "draft": "Draft", "twilio-rejected": "Twilio Rejected"}   # Twilio's own words
+REVIEW_TIME = {   # from Twilio's documentation
+    "profile": "Twilio usually takes 24 to 48 hours.", "shaken": "Twilio usually takes up to 72 hours.", "integrity": "Twilio usually takes 24 to 48 business hours.",
+    "cnam": "Twilio does not give a review time for this one. Once approved, your name can take 48 to 72 hours to show."}
+SHOW_AS = {"business_type": "Business type", "business_industry": "Business industry", "business_regions_of_operation": "Business regions of operations", "use_case": "Use case",
+           "business_employee_count": "Business employee count", "average_business_day_call_volume": "Average business day call volume", "notes": "Notes", "cnam_display_name": "CNAM display name"}
 USE_CASES = {   # every use case Twilio accepts for Voice Integrity, spelled its way
     "Sales calls": ("Telemarketing", "Lead Generation", "Lead Management", "Lead Nurturing", "Lead Alerts", "Lead Distribution", "Outbound Dialer",
                     "Appointment Scheduling", "Appointment Reminders", "Marketing Events", "Customer Support"),
@@ -2286,10 +2290,11 @@ def send_business():
             if bad := evaluation_problems(p.sid, p.policy_sid):
                 return back("Not sent yet. Twilio's check says: " + " ".join(b.rstrip(".") + "." for b in bad))
             trust().customer_profiles(p.sid).update(status="pending-review")
+            set_kv(f"sent_{p.sid}", time.time())
     except Exception as e:
         log.exception("business details failed")
         return back(f"Your business details did not go through. Twilio said: {getattr(e, 'msg', e)}")
-    return back("Business details sent to Twilio for review. This often takes 1 to 2 days. Then come back here and register Voice Integrity.")
+    return back(f"Business profile submitted. Status: Pending Review. {REVIEW_TIME['profile']} After it is approved, you can register Voice Integrity.")
 
 
 def add_numbers(assignments, sids):
@@ -2323,33 +2328,72 @@ def profile_with_numbers(sids, first=""):
     return None, refused
 
 
+@app.template_filter("option")
+def option(o):
+    """Twilio's code for a choice, the way Twilio's own form shows it."""
+    return {"USA_AND_CANADA": "USA and Canada", "FINTECH": "Financial technology"}.get(o) or (o.replace("_", " ").capitalize() if o.isupper() and len(o) > 4 else o)
+
+
+def reg_view(x, kind, missing="Not started"):
+    """How a profile or registration is doing: Twilio's status, when it was sent and how long the review takes."""
+    if not x:
+        return dict(status="", label=missing, sent=None, eta="", late=False)
+    at = float(get_kv(f"sent_{x.sid}") or 0) or None
+    waiting = x.status in ("pending-review", "in-review")
+    if waiting and not at and isinstance(d := getattr(x, "date_updated", None), datetime):      # sent before RingAt kept the time
+        at = d.timestamp()
+    return dict(status=x.status, label=REG_STATUS.get(x.status, x.status), sent=at if waiting else None, eta=REVIEW_TIME[kind], late=bool(waiting and at and time.time() - at > 5 * 86400))
+
+
+def sent_details(p):
+    """What was sent with a registration, to show back while it is reviewed."""
+    try:
+        for e in trust().trust_products(p.sid).trust_products_entity_assignments.list(limit=50):
+            if e.object_sid.startswith("IT"):
+                got = trust().end_users(e.object_sid).fetch().attributes or {}
+                return [(SHOW_AS[k], got[k]) for k in SHOW_AS if got.get(k)]
+    except Exception:
+        log.exception("could not read what was sent")
+    return []
+
+
+def profile_rows(details):
+    """A Business Profile's details, to show back. Only the end of the EIN."""
+    rows = [(what, value) for what, value, _, _ in profile_checks(details) or [] if value]
+    return rows + [(SHOW_AS[k], option(str(details[0][k]))) for k in SHOW_AS if rows and details[0].get(k)]
+
+
 @app.get("/numbers/registrations")
 def registrations():
-    error, profile, regs, checks, biz, form, values = "", None, [], None, None, False, {}
+    error, profile, regs, checks, biz, form, values, rows, about = "", None, [], None, None, False, {}, [], None
     own = {r["sid"]: r["phone"] for r in q("select sid, phone from numbers")}
     try:
         profiles = trust().customer_profiles.list(limit=50)
         (profile, products), biz = registration_state(profiles), business_profile(profiles)
-        if profile and (not products["integrity"] or products["integrity"].status not in ("twilio-approved", "in-review", "pending-review")):
-            details = read_profile((biz if biz and biz.status == "twilio-approved" else profile).sid)
-            checks = profile_checks(details) if profile.status == "twilio-approved" else None
-            form = can_edit(profile) or profile.status == "twilio-approved" and (can_edit(biz) if biz else not checks or not all(c[2] for c in checks))
+        if profile:
+            ok, about = profile.status == "twilio-approved", biz if biz and profile.status == "twilio-approved" else profile
+            details = read_profile(about.sid)
+            rows = profile_rows(details)
+            if not products["integrity"] or products["integrity"].status not in ("twilio-approved", "in-review", "pending-review"):
+                checks = profile_checks(details) if ok and about.status == "twilio-approved" else None
+                form = can_edit(about) or ok and not biz and (not checks or not all(c[2] for c in checks))
             values = form_values(details) if form else {}
         for k, (name, _) in REGISTRATIONS.items():
             p, on = products[k], 0
             if p:
-                # STIR/SHAKEN that Twilio added to the profile by itself: what counts is which numbers are on the profile
+                # SHAKEN/STIR that Twilio added to the profile by itself: what counts is which numbers are on the profile
                 box = (trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment if profile and k == "shaken" and get_kv("shaken_auto") == p.sid
                        else trust().trust_products(p.sid).trust_products_channel_endpoint_assignment)
                 on = len({a.channel_endpoint_sid for a in box.list(limit=1000)} & set(own))
             can = len([x for x in own.values() if k != "cnam" or x[2:5] not in TOLL_FREE])
-            regs.append(dict(kind=k, name=name, status=p.status if p else "", label=REG_STATUS.get(p.status, p.status) if p else "Not registered", on=on, can=can))
+            sent = bool(p) and p.status not in ("draft", "twilio-rejected")
+            regs.append(dict(reg_view(p, k), kind=k, name=name, on=on, can=can, was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
     except Exception as e:
         log.exception("could not read registrations")
         error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
-    return render_template("registrations.html", error=error, profile=profile, plabel=REG_STATUS.get(profile.status, profile.status) if profile else "", regs=regs, uses=USE_CASES, checks=checks,
-                           biz=biz, blabel=REG_STATUS.get(biz.status, biz.status) if biz else "", form=form, v=values, states=sorted(STATE_TZ), types=BIZ_TYPES, industries=BIZ_INDUSTRIES,
-                           regions=BIZ_REGIONS, positions=BIZ_POSITIONS)
+    return render_template("registrations.html", error=error, profile=profile, main=reg_view(profile, "profile"), extra=reg_view(biz, "profile") if biz and biz is about else None, regs=regs,
+                           uses=USE_CASES, checks=checks, rows=rows, form=form, v=values, states=sorted(STATE_TZ), types=BIZ_TYPES, industries=BIZ_INDUSTRIES,
+                           regions=BIZ_REGIONS, positions=BIZ_POSITIONS, now=time.time())
 
 
 @app.post("/numbers/register/<kind>")
@@ -2404,16 +2448,17 @@ def register(kind):
                 if not (refuses_numbers(e) and kind == "shaken" and sent):
                     raise
                 set_kv("shaken_auto", p.sid)
-                return back("Done. Twilio links STIR/SHAKEN to your Business Profile by itself, and your numbers are now on that profile."
+                return back("Done. Twilio links SHAKEN/STIR to your Business Profile by itself, and your numbers are now on that profile."
                             + ("" if p.status == "twilio-approved" else " It takes effect once Twilio approves it."))
             if not sent:
                 box.update(status="pending-review")
+                set_kv(f"sent_{p.sid}", time.time())
     except Exception as e:
         log.exception("registration failed")
         return back(f"{name} did not go through. Twilio said: {getattr(e, 'msg', e)}")
     if sent:
         return back(f"Added {n} number{'' if n == 1 else 's'} to {name}.")
-    return back(f"{name} sent to Twilio for review.")
+    return back(f"{name} submitted. Status: Pending Review. {REVIEW_TIME[kind]}")
 
 
 # ---------- headset page ----------
