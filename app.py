@@ -2459,14 +2459,15 @@ def registrations():
             name = REGISTRATIONS[k][0]
             p, there = products[k], set()
             if p:
-                # SHAKEN/STIR that Twilio added to the profile by itself: what counts is which numbers are on the profile
-                box = (trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment if profile and k == "shaken" and get_kv("shaken_auto") == p.sid
-                       else trust().trust_products(p.sid).trust_products_channel_endpoint_assignment)
-                there = {a.channel_endpoint_sid for a in box.list(limit=1000)}
+                there = {a.channel_endpoint_sid for a in trust().trust_products(p.sid).trust_products_channel_endpoint_assignment.list(limit=1000)}
+                if k == "shaken" and p.status == "twilio-approved":      # Twilio puts SHAKEN/STIR on every approved main profile, so a number on that profile is covered too
+                    for x in profiles:
+                        if x.status == "twilio-approved" and x.sid != get_kv("biz_sid"):
+                            there |= {a.channel_endpoint_sid for a in trust().customer_profiles(x.sid).customer_profiles_channel_endpoint_assignment.list(limit=1000)}
             fits = {sid: x for sid, x in own.items() if k != "cnam" or x[2:5] not in TOLL_FREE}
             left = sorted(x for sid, x in fits.items() if sid not in there)
             sent = was_sent(p)
-            regs.append(dict(reg_view(p, k), kind=k, name=name, on=len(fits) - len(left), can=len(fits), left=left, was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
+            regs.append(dict(reg_view(p, k), kind=k, name=name, on=len(fits) - len(left), can=len(fits), left=left, nums=sorted((x, sid in there) for sid, x in fits.items()), was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
     except Exception as e:
         log.exception("could not read registrations")
         error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
