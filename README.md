@@ -35,6 +35,8 @@ The first time you connect, the app creates an API key named "Dialer headset pag
 ## Campaigns
 A campaign says who to call, how many, and when. Make one from a lead list on the **Campaigns** tab, or tick people under **Leads**, Contacts, and add them to one. The number of leads is per session: a daily campaign set to 50 calls up to 50 each day and works through the list, starting with people never called and then whoever was called longest ago. A campaign can also be set to call only people who have not been called before, on any list or campaign. A campaign with no set time is started with **Start now**. Each scheduled campaign has an on/off switch, and the page counts down to the next one that is on. Past results never stop someone from being called again. Each person is called once per session. These are still never called: people who asked not to be, cell phones without consent, and invalid numbers. Calling hours always apply, and leads in Florida, Maryland and Oklahoma get at most 3 calls in 24 hours, which is the limit there.
 
+**Lockdown mode** (a button on each campaign that is on, and a box when you save one) means it cannot be changed, turned off or deleted until its next start, and neither can the list it uses. It ends when the campaign starts, so a repeating campaign has to be locked again each time. You can still stop a session once it is running.
+
 ## Dialing modes
 Choose one on the **Settings** tab, under Dispositions, before a session starts. Turning one on turns the other off.
 

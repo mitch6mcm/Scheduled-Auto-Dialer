@@ -144,7 +144,7 @@ def init_db():
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
                              ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
                              ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''"),
-                             ("schedules", "fresh", "int default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
+                             ("schedules", "fresh", "int default 0"), ("schedules", "locked", "real default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -790,6 +790,24 @@ def next_start(c, now, live=None):
     return None
 
 
+def locked(c, now=None):
+    """Lockdown mode: the start this campaign is locked for, or 0. It ends when that start happens, or 5 minutes after if the server was down for it."""
+    return c["locked"] if c and c["locked"] > (time.time() if now is None else now) - 300 else 0
+
+
+def lock_down(i):
+    """Turn a campaign on and lock it until its next start. Returns False if it has no start ahead."""
+    c = one("select * from schedules where id=?", i)
+    start = c and next_start(dict(c) | {"enabled": 1}, time.time())
+    if start:
+        q("update schedules set enabled=1, locked=? where id=?", start, i)
+    return bool(start)
+
+
+def lock_message(c):
+    return f"{c['name'] or 'This campaign'} is in lockdown mode. It cannot be changed, turned off or deleted until it starts: {startday(dict(start=c['locked'], tz=c['tz']))}."
+
+
 def upcoming():
     now, live = time.time(), live_session()
     rows = q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id")
@@ -813,7 +831,7 @@ def tick(now=None):
             if start is None:
                 continue
             day = datetime.fromtimestamp(now, ZoneInfo(sch["tz"])).date().isoformat()
-            q("update schedules set last_run=?, enabled=? where id=?", day, 0 if sch["date"] else 1, sch["id"])
+            q("update schedules set last_run=?, enabled=?, locked=0 where id=?", day, 0 if sch["date"] else 1, sch["id"])
             err = start_session(start_at=start, campaign=sch["id"])
             if err:
                 log.error("schedule %s did not start: %s", sch["id"], err)
@@ -927,7 +945,7 @@ def home():
             where, arg = who_sql(c["list_id"], c["id"])
             n = one(f"""select count(*) total, sum({CALLABLE}) todo,
                         sum({CALLABLE} and {NEVER_CALLED} and phone not in (select phone from dnc)) new from leads where {where}""", arg)
-            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "new": n["new"] or 0, "title": c["name"] or c["list_name"],
+            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "new": n["new"] or 0, "title": c["name"] or c["list_name"], "locked": locked(c),
                                   "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
         return out
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
@@ -2762,6 +2780,9 @@ def del_list(i):
     s = live_session()
     if s and s["list_id"] == i:
         return back("Stop the running session first.")
+    for c in q("select * from schedules where locked>0"):
+        if locked(c) and (c["list_id"] == i and not c["picked"] or c["picked"] and one("select 1 from campaign_leads where campaign_id=? and lead_id in (select id from leads where list_id=?)", c["id"], i)):
+            return back("Not deleted. This list is used by a locked campaign. " + lock_message(c))
     q("delete from schedules where list_id=? and picked=0", i)
     q("delete from campaign_leads where lead_id in (select id from leads where list_id=?)", i)
     q("delete from leads where list_id=?", i)
@@ -2834,12 +2855,16 @@ def save_campaign(i=0):
     if not name:
         name = old["name"] if old and old["name"] else one("select name from lists where id=?", list_id)["name"] if list_id else "Picked contacts"
     with lock:
+        if old and locked(now := one("select * from schedules where id=?", i)):
+            return back("Not saved. " + lock_message(now))
         if old:
             q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=?, fresh=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, i)
             if (old["days"], old["at"], old["tz"], old["date"]) != (days, at, tz, date):      # new time: let it run again, even today
                 q("update schedules set last_run='', enabled=1 where id=?", i)
         else:
-            q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh) values(?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh)
+            i = q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh) values(?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh)
+        if f.get("lockdown") and when != "hand":
+            return back(f"{name} saved. " + (lock_message(one("select * from schedules where id=?", i)) if lock_down(i) else "It was not locked, because it has no start ahead."))
     return back(f"{name} saved.")
 
 
@@ -2856,6 +2881,8 @@ def pick_contacts():
         if f.get("campaign") != "new" and not c:
             return back("That campaign no longer exists.")
         if f.get("do") == "remove":
+            if locked(c):
+                return back("Not removed. " + lock_message(c))
             if c:
                 many("delete from campaign_leads where campaign_id=? and lead_id=?", [(c["id"], r["id"]) for r in rows])
                 return back(f"Removed {plural(len(rows))} from {c['name']}.")
@@ -2886,13 +2913,22 @@ def change_campaign(i, action):
     s = live_session()
     if action == "start":
         return back(start_session(campaign=i) or ("Connecting your audio now." if ON_COMPUTER else "Ringing your phone now."))
+    with lock:
+        return change_it(i, action, s)
+
+
+def change_it(i, action, s):
+    c = one("select * from schedules where id=?", i)
+    if action in ("delete", "toggle", "lockdown") and locked(c):
+        return back(lock_message(c))
+    if action == "lockdown":
+        return back(lock_message(one("select * from schedules where id=?", i)) if lock_down(i) else "Not locked. This campaign has no start ahead. Click Edit to give it a time.")
     if action == "delete":
         if s and s["campaign_id"] == i:
             return back("Stop the running session first.")
         q("delete from schedules where id=?", i)
         q("delete from campaign_leads where campaign_id=?", i)
     elif action == "toggle":
-        c = one("select * from schedules where id=?", i)
         if c and not c["enabled"] and c["date"] and not next_start(dict(c) | {"enabled": 1, "last_run": ""}, time.time()):
             return back("That date and time has passed. Click Edit to pick a new one.")
         q("update schedules set enabled=1-enabled where id=?", i)

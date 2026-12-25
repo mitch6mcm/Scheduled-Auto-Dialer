@@ -411,6 +411,26 @@ def test_campaign_rules_and_schedule():
     assert "Stop the running" in camp(f"/{cid}/delete"); assert a.one("select last_run r from schedules")["r"]
     camp(f"/{cid}", name="N", list_id=lid, when="repeat", days="0", at="15:00", tz="America/New_York"); assert a.one("select last_run r from schedules")["r"] == ""
 
+def test_lockdown_until_it_starts(monkeypatch):
+    t = datetime(2026, 12, 21, 8, 0, tzinfo=ZoneInfo("America/New_York")).timestamp(); clock_ = [t]; monkeypatch.setattr(a.time, "time", lambda: clock_[0])
+    lid = upload(); get = lambda i: a.one("select * from schedules where id=?", i); form = dict(name="Morning", list_id=lid, when="repeat", days=["0", "1"], at="09:00", tz="America/New_York")
+    i = new_camp(**form); x = web.get("/", **AUTH).text; assert f"/campaigns/{i}/lockdown" in x and 'name="lockdown"' in x and "On and locked" not in x
+    assert "cannot be changed, turned off or deleted until it starts: Today at 9:00 AM" in camp(f"/{i}/lockdown"); x = web.get("/", **AUTH).text
+    assert "On and locked" in x and all(f'/campaigns/{i}{p}"' not in x for p in ("/toggle", "/delete", "/lockdown", "")) and f"/campaigns/{i}/start" in x
+    for p, k in (("/toggle", {}), ("/delete", {}), ("", form | {"when": "hand"}), ("", form | {"at": "23:00"})): assert "lockdown mode" in camp(f"/{i}{p}", **k); c = get(i); assert c["enabled"] and c["at"] == "09:00" and c["days"] == "01"
+    assert "Not deleted" in web.post(f"/lists/{lid}/delete", follow_redirects=True, **AUTH).text and a.one("select 1 from lists where id=?", lid)
+    clock_[0] = t + 3541; a.tick(); s = a.live_session(); assert s["campaign_id"] == i and not get(i)["locked"]                                       # it starts, and the lock is gone
+    web.post("/session/stop", **AUTH); assert not a.live_session(); camp(f"/{i}/toggle"); assert not get(i)["enabled"]; camp(f"/{i}/delete"); assert not get(i)
+
+def test_lockdown_from_the_form_missed_start_and_no_time(monkeypatch):
+    t = datetime(2026, 12, 21, 8, 0, tzinfo=ZoneInfo("America/New_York")).timestamp(); clock_ = [t]; monkeypatch.setattr(a.time, "time", lambda: clock_[0]); lid = upload()
+    get = lambda i: a.one("select * from schedules where id=?", i); once = dict(list_id=lid, when="once", date="2026-12-22", at="10:00", lockdown="1"); i = new_camp(**once)
+    camp(f"/{i}/delete"); assert get(i)["locked"] == t + 26 * 3600; clock_[0] = t + 26 * 3600 + 299; camp(f"/{i}/delete"); assert get(i); clock_[0] += 2; camp(f"/{i}/delete"); assert not get(i)      # server was down: not locked for ever
+    h = new_camp(list_id=lid, when="hand", lockdown="1"); assert not get(h)["locked"] and "Not locked" in camp(f"/{h}/lockdown"); camp(f"/{h}/delete"); assert not get(h)
+    clock_[0] = t; j = new_camp(list_id=lid, when="repeat", days="0"); camp(f"/{j}/toggle"); assert not get(j)["enabled"]; camp(f"/{j}", name="C", list_id=lid, when="repeat", days="0", at="09:00", tz="America/New_York", lockdown="1"); assert get(j)["enabled"] and get(j)["locked"] == t + 3600
+    p = a.one("select id from leads limit 1")["id"]; camp("/pick", campaign="new", name="Hot", do="add", ids=str(p)); k = a.one("select max(id) i from schedules")["i"]; camp(f"/{k}", name="Hot", when="repeat", days="0", at="09:00", tz="America/New_York", lockdown="1")
+    assert "Not removed" in camp("/pick", campaign=str(k), do="remove", ids=str(p)) and a.one("select 1 from campaign_leads where campaign_id=?", k)
+
 def test_campaigns_upgrade_old_database():
     import sqlite3, os
     lid = upload(); con = sqlite3.connect(os.path.join(a.DATA_DIR, "dialer.db"))
