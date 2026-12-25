@@ -535,7 +535,7 @@ def test_registrations(tel):
     tel.owned["+18005550199"] = NS(phone_number="+18005550199", sid="PNtollfree", voice_url=""); a.sync_numbers()
     post("/numbers/register/cnam", display="Mitch Sales"); assert tel.ends[0]["attributes"] == {"cnam_display_name": "Mitch Sales"} and len(list(tel.products.values())[1].nums.rows) == 4      # no toll-free
     post("/numbers/register/integrity", use_case="Telemarketing", employees="1", volume="100"); assert tel.ends[1]["type"] == "voice_integrity_information"
-    sh.status = "twilio-approved"; assert "4 of 5 numbers added" in get() and "Added 1 number to SHAKEN/STIR" in post("/numbers/register/shaken") and len(sh.nums.rows) == 5 and sh.status == "twilio-approved" and len(tel.products) == 3
+    sh.status = "twilio-approved"; assert "Not covered by SHAKEN/STIR yet:</b> (800) 555-0199" in get() and "Add this number" in get() and "Added 1 number to SHAKEN/STIR" in post("/numbers/register/shaken") and len(sh.nums.rows) == 5 and sh.status == "twilio-approved" and len(tel.products) == 3
 
 def test_integrity_sends_everything_twilio_asks_for(tel):
     x = web.get("/numbers/registrations", **AUTH).text; assert "Therapy (Individual+Group)" in x and 'name="notes"' in x and sum(map(len, a.USE_CASES.values())) == len({u for g in a.USE_CASES.values() for u in g}) == 45
@@ -626,10 +626,10 @@ def shaken_by_twilio(tel, status="twilio-approved"):
     p = tel.trusthub.v1.trust_products.create("Auto", "x", a.REGISTRATIONS["shaken"][1]); p.status = status; p.nums.refuse = True; return p
 
 def test_shaken_added_by_twilio_only_needs_the_profile(tel):
-    shaken_by_twilio(tel); get = lambda: web.get("/numbers/registrations", **AUTH).text; assert "Add the other 4" in get()
-    assert "Done. Twilio links" in post("/numbers/register/shaken"); assert len(tel.profile_numbers.rows) == 4 and "4 of 4 numbers added" in get() and "Add the other" not in get()
+    shaken_by_twilio(tel); get = lambda: web.get("/numbers/registrations", **AUTH).text; assert "Add these 4 numbers" in get()
+    assert "Done. Twilio links" in post("/numbers/register/shaken"); assert len(tel.profile_numbers.rows) == 4 and "All 4 of your phone numbers are included" in get() and "Not covered" not in get()
     assert "Done." in post("/numbers/register/shaken")                                    # pressing it again is harmless
-    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "Add the other 1" in get()
+    tel.owned["+13055550160"] = NS(phone_number="+13055550160", sid="PNnew", voice_url=""); a.sync_numbers(); assert "yet:</b> (305) 555-0160</p>" in get() and "Add this number" in get()
 
 def test_profile_that_refuses_numbers(tel):
     shaken_by_twilio(tel); tel.profile_numbers.refuse = True; x = post("/numbers/register/shaken"); assert "will not let phone numbers be added to your profile My profile (BUprofile)" in x and "Done" not in x

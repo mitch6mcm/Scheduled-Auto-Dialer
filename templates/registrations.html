@@ -4,6 +4,7 @@
 <p>{% if x.sent %}Submitted {{ x.sent|fulldate }}. {% endif %}{{ x.eta }} There is nothing you need to do.</p>{% if x.late %}<p class="bad">This is taking longer than usual. Check your email for a message from Twilio.</p>{% endif %}
 {% elif x.status == 'twilio-rejected' %}<p class="bad">Twilio emailed you the reason. Correct it below and submit again.</p>{% elif x.status == 'draft' %}<p>Not submitted yet. Finish it below.</p>{% endif %}{% endmacro %}
 {% macro facts(list, title) %}{% if list %}<details class="facts" open><summary>{{ title }}</summary><dl class="auto">{% for k, x in list %}<div><dt>{{ k }}</dt><dd>{{ x }}</dd></div>{% endfor %}</dl></details>{% endif %}{% endmacro %}
+{% macro covered(x) %}{% if x.left %}<p><b>Not covered by {{ x.name }} yet:</b> {% for n in x.left %}{{ n|tel }}{{ ', ' if not loop.last }}{% endfor %}</p>{% elif x.can %}<p>{{ 'Your phone number is' if x.can == 1 else 'All ' ~ x.can ~ ' of your phone numbers are' }} included.</p>{% endif %}{% endmacro %}
 {% macro steps(list, at) %}<ol class="track3">{% for s in list %}<li {% if loop.index0 < at %}class="done"{% elif loop.index0 == at %}class="now" aria-current="step"{% endif %}>{{ s }}</li>{% endfor %}</ol>{% endmacro %}
 {% macro opts(list, now) %}<option value="">Choose one</option>{% for o in (list if not now or now in list else [now] + list|list) %}<option value="{{ o }}" {{ 'selected' if o == now }}>{{ o|option }}</option>{% endfor %}{% endmacro %}
 {% macro box(id, label, max=100, need=true, hint='', kind='text', help='') %}<div><label for="b{{ id }}">{{ label }}</label><input id="b{{ id }}" name="{{ id }}" type="{{ kind }}" maxlength="{{ max }}" value="{{ v[id] }}" placeholder="{{ hint }}" {{ 'required' if need }}>{% if help %}<p>{{ help }}</p>{% endif %}</div>{% endmacro %}
@@ -17,7 +18,7 @@
 <p>Registers your business and numbers with the companies that label spam for AT&T, T-Mobile and Verizon.</p>
 {% if problem and not vi.was_sent %}<p class="bad">{{ problem }}</p>{% endif %}
 {% if vi.was_sent %}{% if vi.status in review %}{{ steps(['Submitted', 'Business information approved', 'Voice Integrity: ' ~ vi.label, 'Twilio Approved'], 2) }}<p>{% if vi.sent %}Submitted {{ vi.sent|fulldate }}. {% endif %}{{ vi.eta }} There is nothing you need to do.</p>{% if vi.late %}<p class="bad">This is taking longer than usual. Check your email for a message from Twilio.</p>{% endif %}{% endif %}
-<p>{{ vi.on }} of {{ vi.can }} numbers added.</p>{% if ok and vi.on < vi.can %}<form method="post" action="/numbers/register/integrity"><button>Add the other {{ vi.can - vi.on }}</button></form>{% endif %}
+{{ covered(vi) }}{% if ok and vi.left %}<form method="post" action="/numbers/register/integrity"><button class="go">{{ 'Add this number' if vi.left|length == 1 else 'Add these ' ~ vi.left|length ~ ' numbers' }}</button></form>{% endif %}
 {{ facts(rows, 'Business information') }}{{ facts(vi.rows, 'Voice Integrity information') }}
 {% elif not form %}{{ steps(['Submitted', 'Business information: ' ~ lead.label, 'Voice Integrity review', 'Twilio Approved'], 1) }}
 <p>{% if lead.sent %}Submitted {{ lead.sent|fulldate }}. {% endif %}{{ lead.eta }}{% if waiting %} RingAt then submits Voice Integrity by itself. There is nothing you need to do.{% endif %}</p>{% if lead.late %}<p class="bad">This is taking longer than usual. Check your email for a message from Twilio.</p>{% endif %}
@@ -45,7 +46,7 @@
 {% for r in regs[1:] %}<article class="reg"><div class="row between"><h3>{{ r.name }}</h3>{{ pill(r.status, r.label) }}</div>
 <p>{{ {'shaken': 'Proves your calls really come from you.', 'cnam': 'Shows your business name on landlines and some cell phones.'}[r.kind] }}</p>
 {% if not r.was_sent and not ok %}<p><b>Opens when Twilio approves your primary business profile.</b></p>
-{% else %}{{ track(r) }}{% if r.was_sent %}<p>{{ r.on }} of {{ r.can }} numbers added.</p>{{ facts(r.rows, 'Submitted details') }}{% if ok and r.on < r.can %}<form method="post" action="/numbers/register/{{ r.kind }}"><button>Add the other {{ r.can - r.on }}</button></form>{% endif %}{% else %}
+{% else %}{{ track(r) }}{% if r.was_sent %}{{ covered(r) }}{{ facts(r.rows, 'Submitted details') }}{% if ok and r.left %}<form method="post" action="/numbers/register/{{ r.kind }}"><button class="go">{{ 'Add this number' if r.left|length == 1 else 'Add these ' ~ r.left|length ~ ' numbers' }}</button></form>{% endif %}{% else %}
 <form method="post" action="/numbers/register/{{ r.kind }}" onsubmit="return confirm('Submit this to Twilio for review? It covers all your numbers, and Twilio may charge for it.')">
 {% if r.kind == 'cnam' %}<div class="fields"><div><label for="cn">CNAM display name</label><input id="cn" name="display" maxlength="15" required placeholder="Your business"><p>Up to 15 characters.</p></div></div>{% endif %}
 <button class="go">Submit for review</button></form>{% endif %}{% endif %}</article>{% endfor %}

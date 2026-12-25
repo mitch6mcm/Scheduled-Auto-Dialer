@@ -2457,15 +2457,16 @@ def registrations():
         values = {k: saved.get(k) or have[k] for k in BIZ_FIELDS}
         for k in ("integrity", "shaken", "cnam"):
             name = REGISTRATIONS[k][0]
-            p, on = products[k], 0
+            p, there = products[k], set()
             if p:
                 # SHAKEN/STIR that Twilio added to the profile by itself: what counts is which numbers are on the profile
                 box = (trust().customer_profiles(profile.sid).customer_profiles_channel_endpoint_assignment if profile and k == "shaken" and get_kv("shaken_auto") == p.sid
                        else trust().trust_products(p.sid).trust_products_channel_endpoint_assignment)
-                on = len({a.channel_endpoint_sid for a in box.list(limit=1000)} & set(own))
-            can = len([x for x in own.values() if k != "cnam" or x[2:5] not in TOLL_FREE])
+                there = {a.channel_endpoint_sid for a in box.list(limit=1000)}
+            fits = {sid: x for sid, x in own.items() if k != "cnam" or x[2:5] not in TOLL_FREE}
+            left = sorted(x for sid, x in fits.items() if sid not in there)
             sent = was_sent(p)
-            regs.append(dict(reg_view(p, k), kind=k, name=name, on=on, can=can, was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
+            regs.append(dict(reg_view(p, k), kind=k, name=name, on=len(fits) - len(left), can=len(fits), left=left, was_sent=sent, rows=sent_details(p) if sent and k != "shaken" else []))
     except Exception as e:
         log.exception("could not read registrations")
         error = f"Could not read your registrations from Twilio: {getattr(e, 'msg', e)}"
