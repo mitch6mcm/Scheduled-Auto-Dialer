@@ -408,11 +408,12 @@ async function goalSend(row, what) {      // the Add and Remove buttons: each ro
 const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
 let goalFormTyped = false;
 const goalCheck = () => { goalDirty = goalFormTyped || [...document.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved); };
+async function goalFresh() { goalCheck(); if (goalDirty) return; const t = $('goalsay').textContent; await loadGoals(); goalSay(t); }      // the countdown and order follow what was just saved
 $('dash').addEventListener('click', async e => {
   if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
   const row = e.target.closest('.goalrow');
-  if (row && e.target.closest('.goalput')) { if ([...row.querySelectorAll('input')].every(x => x.reportValidity())) { await goalSend(row, 'add'); goalCheck(); } }
-  if (row && e.target.closest('.goaldrop')) { if (row.dataset.at) await goalSend(row, 'remove'); else row.remove(); goalCheck(); }
+  if (row && e.target.closest('.goalput')) { if ([...row.querySelectorAll('input')].every(x => x.reportValidity())) { await goalSend(row, 'add'); await goalFresh(); } }
+  if (row && e.target.closest('.goaldrop')) { if (row.dataset.at) { await goalSend(row, 'remove'); await goalFresh(); } else { row.remove(); goalCheck(); } }
   if (e.target.id === 'chargo') findCharity();
   if (e.target.closest('[data-goals]')) setTimeout(() => $('goalbox').scrollIntoView(), 50);
 });

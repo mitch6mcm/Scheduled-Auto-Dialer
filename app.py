@@ -2002,14 +2002,14 @@ def goal_days():
     return get_kv("goal_days") or "01234"
 
 
-def goal_lock(now=None):
+def goal_lock(now=None, if_on=False):
     """While Dial goals are on, nothing about them can change from midnight until the last goal of the day has been decided.
-    Returns (locked, when that flips next). Days without goals are open."""
+    Returns (locked, when that flips next). Days without goals are open. if_on: how it would be if it were turned on now."""
     now = time.time() if now is None else now
     day, times = goal_today(now), [g["at"] for g in q("select at from goals")]
-    if get_kv("goal_on") != "1" or not times:
+    if not (if_on or get_kv("goal_on") == "1") or not times:
         return False, 0
-    if get_kv("goal_planned") == day.isoformat():
+    if not if_on and get_kv("goal_planned") == day.isoformat():
         left = [g["at"] for g in q("select at from goal_days where day=? and result=''", day.isoformat())]
     else:
         left = [t for t in times if str(day.weekday()) in goal_days() and goal_time(day.isoformat(), t) > now]
@@ -2109,7 +2109,8 @@ def goal_view(now=None):
     then = next((DAY_NAMES[(day.weekday() + n) % 7] for n in range(1, 8) if str((day.weekday() + n) % 7) in goal_days()), "")
     total = lambda *states: sum(r["cents"] for r in rows if r["state"] in states)
     shut, flip = goal_lock(now)
-    return dict(on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, later=later, next=next((r for r in rows if r["state"] == "open"), None), then=then,
+    would, until = (False, 0) if on else goal_lock(now, if_on=True)
+    return dict(would=would, until=until, on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, later=later, next=next((r for r in rows if r["state"] == "open"), None), then=then,
                 kept=total("met"), risk=total("open"), lost=total("missed"), charity=get_kv("goal_charity") or "charity",
                 stuck=q("select * from goal_days where pay in ('failed','unsure') order by day, at"))
 
