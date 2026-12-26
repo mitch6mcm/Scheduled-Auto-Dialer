@@ -47,7 +47,7 @@ It starts in **practice mode**, which only shows what you would have donated. To
 3. In Settings, choose a charity, enter your name and email, and turn on **Real donations**.
 
 - The server checks each goal, so it counts even if your computer is off. If the server itself was down for more than 10 minutes after a goal was due, a missed goal is not counted.
-- With real donations on, changes to goals or days start tomorrow. Turning Dial goals off works right away.
+- While Dial goals are on, goals, days and limits can only be changed, and Dial goals or real donations turned off, after the last goal of the day and before midnight. Days without goals are open all day. Changes start the next day. The time zone is locked with them.
 - A daily and a monthly limit are optional. A missed goal that would go over either one is not donated.
 - A donation is never sent again by itself if Pledge may already have it. Campaigns asks you to check instead.
 

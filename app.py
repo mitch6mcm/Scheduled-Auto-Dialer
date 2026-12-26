@@ -1811,6 +1811,11 @@ def live():
 @app.post("/settings")
 def save_settings():
     f, new = request.form, {}
+    new_tz = SERVER_VALUES["DEFAULT_TZ"] if f.get("reset") else f.get("tz")
+    if new_tz != DEFAULT_TZ and new_tz in ZONES + [SERVER_VALUES["DEFAULT_TZ"]]:      # a new time zone would move the goals
+        with lock:
+            if goals_locked():
+                return back("Not saved. The time zone cannot change yet. " + goal_lock_message())
     if f.get("reset"):
         q("delete from kv where k like 'set!_%' escape '!'")
         load_settings()
@@ -1997,6 +2002,32 @@ def goal_days():
     return get_kv("goal_days") or "01234"
 
 
+def goal_lock(now=None):
+    """While Dial goals are on, nothing about them can change from midnight until the last goal of the day has been decided.
+    Returns (locked, when that flips next). Days without goals are open."""
+    now = time.time() if now is None else now
+    day, times = goal_today(now), [g["at"] for g in q("select at from goals")]
+    if get_kv("goal_on") != "1" or not times:
+        return False, 0
+    if get_kv("goal_planned") == day.isoformat():
+        left = [g["at"] for g in q("select at from goal_days where day=? and result=''", day.isoformat())]
+    else:
+        left = [t for t in times if str(day.weekday()) in goal_days() and goal_time(day.isoformat(), t) > now]
+    if left:
+        return True, goal_time(day.isoformat(), max(left))
+    return False, next((goal_time((day + timedelta(days=n)).isoformat(), "00:00") for n in range(1, 8) if str((day.weekday() + n) % 7) in goal_days()), 0)
+
+
+def goals_locked():
+    """For anything that would change the goals. First decides any goal that is due, so its last seconds are no way out."""
+    check_goals()
+    return goal_lock()[0]
+
+
+def goal_lock_message():
+    return f"Your dial goals are locked until your last goal today, at {timeofday(goal_lock()[1])}. After that, you can change them until midnight."
+
+
 def donated(when):
     """Cents given or on the way in a month (2026-12) or on a day (2026-12-21). Ones that failed count too, because they can still be sent."""
     return one("select sum(cents) n from goal_days where day like ? and pay in ('waiting','sending','sent','unsure','failed')", when + "%")["n"] or 0
@@ -2065,7 +2096,8 @@ def goal_view(now=None):
                                "pct": min(100, 100 * made // g["dials"])})
     then = next((DAY_NAMES[(day.weekday() + n) % 7] for n in range(1, 8) if str((day.weekday() + n) % 7) in goal_days()), "")
     total = lambda *states: sum(r["cents"] for r in rows if r["state"] in states)
-    return dict(on=on, real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, next=next((r for r in rows if r["state"] == "open"), None), then=then,
+    shut, flip = goal_lock(now)
+    return dict(on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, next=next((r for r in rows if r["state"] == "open"), None), then=then,
                 kept=total("met"), risk=total("open"), lost=total("missed"), charity=get_kv("goal_charity") or "charity",
                 stuck=q("select * from goal_days where pay in ('failed','unsure') order by day, at"))
 
@@ -2091,9 +2123,33 @@ def read_cents(v, high):
     return cents if 100 <= cents <= high * 100 else None
 
 
+def goal_person(f):
+    return [" ".join(f.get(k, "").split())[:100] for k in ("first", "last", "email")]
+
+
+def good_email(v):
+    return re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v)
+
+
+@app.get("/goals/settings")
+def goal_settings_page():
+    return render_template("goal_settings.html", goals=goal_view(), gset=goal_settings(), days="Mon Tue Wed Thu Fri Sat Sun".split())
+
+
 @app.post("/goals")
 def save_goals():
     f, new = request.form, {}
+    with lock:
+        shut = goals_locked()
+    if shut and not f.getlist("at"):      # locked: the page only sends your name and email
+        first, last, email = goal_person(f)
+        if (email and not good_email(email)) or (get_kv("goal_real") == "1" and not (first and last and email)):
+            return back("Not saved. Check your name and email.")
+        for k, v in dict(first=first, last=last, email=email).items():
+            set_kv("goal_" + k, v)
+        return back("Your details are saved.")
+    if shut:
+        return back("Not saved. " + goal_lock_message())
     for at, dials, amount in zip(f.getlist("at"), f.getlist("dials"), f.getlist("amount")):
         if not (at or dials or amount):
             continue
@@ -2126,22 +2182,22 @@ def save_goals():
         caps[k] = read_cents(v, 100000) if v else 0
     if caps["cap"] and caps["daycap"] > caps["cap"]:
         return back("Not saved. The daily limit cannot be more than the monthly limit.")
-    first, last, email = (" ".join(f.get(k, "").split())[:100] for k in ("first", "last", "email"))
-    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    first, last, email = goal_person(f)
+    if email and not good_email(email):
         return back("Not saved. Check the email address.")
     real = get_kv("goal_real") == "1"
     if real and not (first and last and email):
         return back("Not saved. Real donations need your name and email.")
     with lock:
+        if goals_locked():
+            return back("Not saved. " + goal_lock_message())
         changed = ([tuple(r) for r in q("select * from goals order by at")], goal_days()) != (rows, days)
         q("delete from goals")
         many("insert into goals values(?,?,?)", rows)
         for k, v in dict(days=days, cap=str(caps["cap"] or ""), daycap=str(caps["daycap"] or ""), first=first, last=last, email=email).items():
             set_kv("goal_" + k, v)
         on = get_kv("goal_on") == "1"
-        if on and not real:
-            plan_goals()
-    return back("Goals saved." + (" Real donations are on, so today's goals stay as they were. The new ones start tomorrow." if on and real and changed else "" if on else " Turn on Dial goals to use them."))
+    return back("Goals saved." + (" The changes start tomorrow." if on and changed else "" if on else " Turn on Dial goals to use them."))
 
 
 @app.post("/goals/toggle")
@@ -2150,9 +2206,12 @@ def toggle_goals():
     if on and not one("select 1 from goals"):
         return back("Save at least one goal first.")
     with lock:
+        if not on and goals_locked():
+            return back("Still on. " + goal_lock_message())
         set_kv("goal_on", "1" if on else "0")
         plan_goals()
-    return back("Dial goals are on. They are at the top of Campaigns." if on else "Dial goals are off.")
+        shut = goal_lock()[0]
+    return back("Dial goals are on. They are at the top of Campaigns." + (" " + goal_lock_message() if shut else "") if on else "Dial goals are off.")
 
 
 @app.post("/goals/real")
@@ -2162,8 +2221,10 @@ def toggle_real():
     if real and real_missing():
         return back("Still in practice mode. First: " + ", ".join(real_missing()) + ".")
     with lock:
+        if not real and goals_locked():
+            return back("Real donations are still on. " + goal_lock_message())
+        check_goals()             # anything already due is decided under the old choice
         set_kv("goal_real", "1" if real else "0")
-        plan_goals()
     return back(("Pledge's test system is on, so nothing is charged." if PLEDGE_TEST else "Real donations are on. A goal you miss from now on costs you money.") if real else "Practice mode is on. No money is sent.")
 
 

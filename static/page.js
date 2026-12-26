@@ -10,7 +10,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') fill('musicbox', '/music/status'); else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -378,14 +378,22 @@ $('dash').addEventListener('click', e => {
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 
 // ----- dial goals -----
+let goalDirty = false, goalAsked = 0;     // what you are typing is never replaced, except when the goals lock
+async function loadGoals() { if (goalDirty) return; goalAsked = Date.now(); await fill('goalbox', '/goals/settings'); }
+addEventListener('input', e => { if (e.target.closest?.('#goalform')) goalDirty = true; });
+setInterval(() => {          // the lock opens or closes while the page is open
+  const flip = +document.querySelector('[data-flip]')?.dataset.flip;
+  if (!flip || Date.now() / 1000 < flip + 8 || Date.now() - goalAsked < 20000 || $('goalbox').closest('[hidden]')) return;
+  goalDirty = false; loadGoals();
+}, 5000);
 function goalTotal() {      // the most a day can cost, as you type
   const sum = [...document.querySelectorAll('#goalrows [name=amount]')].reduce((t, x) => t + (parseFloat(x.value) || 0), 0);
   $('goalmost').textContent = '$' + sum.toLocaleString('en-US', { minimumFractionDigits: sum % 1 ? 2 : 0, maximumFractionDigits: 2 });
 }
 const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
 $('dash').addEventListener('click', e => {
-  if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
-  const x = e.target.closest('.goaldrop'); if (x) { x.closest('.goalrow').remove(); goalTotal(); }
+  if (e.target.id === 'goaladd') { goalDirty = true; $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
+  const x = e.target.closest('.goaldrop'); if (x) { goalDirty = true; x.closest('.goalrow').remove(); goalTotal(); }
   if (e.target.id === 'chargo') findCharity();
 });
 $('dash').addEventListener('input', e => { if (e.target.closest('#goalrows')) goalTotal(); });
@@ -492,7 +500,7 @@ $('dash').addEventListener('submit', async e => {
     if (!d) throw Error();
     const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
-    $('dash').innerHTML = d.innerHTML; if (f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || '')) { b.disabled = false; keep.push(f); } keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
+    $('dash').innerHTML = d.innerHTML; if (f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || '')) { b.disabled = false; keep.push(f); goalDirty = true; } else goalDirty = false; keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });

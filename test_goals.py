@@ -79,10 +79,33 @@ def test_server_was_down(clean):
     on(real=True); a.check_goals(T(11, 30)); assert rows()["11:00"] == ("excused", "")
     dials(10, T(12)); a.check_goals(T(15)); assert rows()["14:00"] == ("met", "")       # reached before the time, even if noticed late
 
-def test_changes(clean):
-    on(real=True); assert "start tomorrow" in post("/goals", **FORM | dict(at="11:00", dials="1", amount="1"))
-    assert [r["dials"] for r in a.q("select dials from goal_days order by at")] == [5, 10]; a.check_goals(T(0, 1, 22)); assert [r["dials"] for r in a.q("select dials from goal_days where day='2026-12-22'")] == [1]
-    clean.now[0] = T(9, 0, 22); post("/goals/toggle"); a.check_goals(T(12, 0, 22)); assert not a.q("select * from goal_days where day='2026-12-22'")
+def test_locked_until_the_last_goal(clean):
+    on(real=True, daycap="50"); less = FORM | dict(at="11:00", dials="1", amount="1"); before = a.q("select * from goal_days")
+    for t in (T(9), T(12), T(13, 59)):
+        clean.now[0] = t
+        assert "Not saved" in post("/goals", **less) and "Still on" in post("/goals/toggle") and "still on" in post("/goals/real") and "locked until your last goal today, at 2:00 PM" in post("/goals", **less)
+        x = post("/settings", hour_start="9", hour_end="20", ring="25", wrap="4", again="30", tz="America/Los_Angeles"); assert "time zone cannot change yet" in x
+    assert a.get_kv("goal_on") == a.get_kv("goal_real") == "1" and len(a.q("select * from goals")) == 2 and a.DEFAULT_TZ == "America/New_York"
+    x = web.get("/goals/settings", **AUTH).text; assert "Locked now. Opens at 2:00 PM" in x and 'class="plain" disabled' in x and "Save my details" in x
+    assert "<b>Locked until 2:00 PM.</b>" in web.get("/live", **AUTH).json["goals"]
+    assert "details are saved" in post("/goals", first="New", last="Name", email="n@example.com") and a.get_kv("goal_first") == "New" and len(a.q("select * from goals")) == 2
+
+def test_open_after_the_last_goal(clean):
+    on(real=True); clean.now[0] = T(14)            # the very second it is due: decided first, then open
+    assert "start tomorrow" in post("/goals", **FORM | dict(at=["11:00", "20:00"], dials=["1", "2"], amount=["1", "1"])) and rows()["14:00"] == ("missed", "waiting") and "20:00" not in rows()
+    x = web.get("/goals/settings", **AUTH).text; assert "Open now, until midnight.</b>" in x and 'class="plain">' in x
+    clean.now[0] = T(0, 0, 22); assert "Not saved" in post("/goals", **FORM); a.check_goals(); assert [r["dials"] for r in a.q("select dials from goal_days where day='2026-12-22'")] == [1, 2] and "Still on" in post("/goals/toggle")
+    a.check_goals(T(20, 0, 22)); clean.now[0] = T(20, 1, 22); assert "are off" in post("/goals/toggle")
+
+def test_locked_before_the_day_is_planned(clean):
+    on(); a.check_goals(T(14)); clean.now[0] = T(0, 0, 22); assert a.goal_lock() == (True, T(14, 0, 22))
+
+def test_days_without_goals_are_open(clean):
+    on(); a.check_goals(T(14)); clean.now[0] = T(12, 0, 26); a.check_goals(); assert a.goal_lock() == (False, T(0, 0, 28)) and "until midnight on Sunday" in web.get("/live", **AUTH).json["goals"] and "Goals saved" in post("/goals", **FORM)
+    assert "are off" in post("/goals/toggle")
+
+def test_other_settings_still_save_while_locked(clean):
+    on(); assert "Settings saved" in post("/settings", hour_start="9", hour_end="20", ring="25", wrap="4", again="30", tz="America/New_York")
 
 def test_turned_on_midday_and_days_off(clean):
     clean.now[0] = T(12); on(); assert list(rows()) == ["14:00"]
