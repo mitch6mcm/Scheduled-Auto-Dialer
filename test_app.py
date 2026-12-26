@@ -955,3 +955,15 @@ def test_name_and_company_are_separate():
 def test_companies_from_older_files():
     lid = upload("Phone,Name,Account Name,State\n2125550111,Ann,Acme,NY\n2125550112,Bob,,NY\n"); f = lambda: [r["company"] for r in a.q("select company from leads where list_id=? order by id", lid)]; assert f() == ["Acme", ""]
     a.q("update leads set company=''"); a.set_kv("companies_filled", ""); a.fill_companies(); assert f() == ["Acme", ""]; a.q("update leads set company=''"); a.fill_companies(); assert f() == ["", ""]
+
+def test_voice_integrity_in_slides(tel):
+    x = card(regs()); assert x.count('class="slide"') == 11 and 'class="wiz"' in x and "Not submitted yet." in x and "Add this number</b> button here" in x and x.count('<button class="go">') == 1
+    assert len(re.findall(r'<(?:input|select|textarea)[^>]* name="', x)) == 22 and "Numbers this registers" in x
+    post("/numbers/integrity", **BIZ); a.q("delete from kv where k='vi_wait'"); x = card(regs()); assert x.count('class="slide"') == 4 and "Save and submit when approved" in x
+
+def test_a_number_bought_later_gets_a_button(tel):
+    post("/numbers/register/integrity", **CALLS); p = vi(tel)
+    for status in ("pending-review", "twilio-approved"):
+        p.status = status; tel.incoming_phone_numbers.create(phone_number="+1305555016" + str(len(status) % 10), voice_url=""); a.sync_numbers()
+        x = card(regs()); assert "Not added yet" in x and "Add this number</button>" in x
+        assert "Added 1 number to Voice Integrity" in post("/numbers/register/integrity"); x = card(regs()); assert "Not added yet" not in x and "Add this number" not in x

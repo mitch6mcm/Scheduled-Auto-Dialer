@@ -364,7 +364,8 @@ async function fill(id, url) {
   try { const r = current(await fetch(url)); if (!r.ok) throw Error(); $(id).innerHTML = await r.text(); }
   catch (e) { $(id).textContent = 'Could not load this. Check your connection and open the page again.'; }
 }
-async function loadNumbers() { await fill('numbox', '/numbers'); fill('areas', '/numbers/areas'); fill('regbox', '/numbers/registrations'); }
+async function loadNumbers() { await fill('numbox', '/numbers'); fill('areas', '/numbers/areas'); loadRegs(); }
+async function loadRegs() { if (wizTyped) return; await fill('regbox', '/numbers/registrations'); document.querySelectorAll('#regbox .wiz').forEach(f => showSlide(f, 0)); }
 async function findNumbers() {
   $('found').textContent = 'Searching.';
   await fill('found', '/numbers/search?' + new URLSearchParams({ area: $('ba').value.trim(), state: $('ba').value.trim() ? '' : $('bs').value.trim() }));
@@ -373,7 +374,7 @@ $('dash').addEventListener('click', e => {
   const a = e.target.closest('[data-area]');
   if (a) { $('ba').value = a.dataset.area; $('bs').value = ''; }
   if (a || e.target.id === 'bgo') findNumbers();
-  if (e.target.id === 'regnow') { e.target.disabled = true; e.target.textContent = 'Checking'; fill('regbox', '/numbers/registrations'); }
+  if (e.target.id === 'regnow') { if (wizTyped && !confirm('Refresh? What you typed and have not submitted is cleared.')) return; wizTyped = false; e.target.disabled = true; e.target.textContent = 'Checking'; loadRegs(); }
 });
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 
@@ -424,6 +425,44 @@ $('dash').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   if (e.target.id === 'charq') { e.preventDefault(); findCharity(); }
   if (e.target.closest('.goalrow') && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.closest('.goalrow').querySelector('.goalput').click(); }
+});
+
+// ----- Voice Integrity, one question at a time -----
+let wizTyped = false;        // half-filled answers stay when you look at another section
+const slides = f => [...f.querySelectorAll('.slide')];
+function showSlide(f, n) {
+  const all = slides(f), last = all.length - 1, at = Math.max(0, Math.min(n, last)); f.dataset.at = at;
+  all.forEach((x, i) => { x.hidden = i !== at; });
+  const step = f.querySelector('.wat'); step.hidden = false; step.textContent = `Step ${at + 1} of ${all.length}`; step.style.setProperty('--done', 100 * (at + 1) / all.length + '%');
+  f.querySelector('.wnav').hidden = false; f.querySelector('.wback').hidden = !at;
+  const go = f.querySelector('.wnext'); go.hidden = at === last; go.textContent = f.dataset.review ? 'Save and go back to the end' : 'Continue';
+  if (at === last) { delete f.dataset.review; wizSummary(f); }
+}
+function wizSummary(f) {       // the last slide: every answer, each with a Change button
+  const list = f.querySelector('.wsum'); list.replaceChildren();
+  slides(f).slice(0, -1).forEach((s, i) => s.querySelectorAll('input, select, textarea').forEach(x => {
+    const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd'), b = document.createElement('button');
+    dt.textContent = f.querySelector(`label[for="${x.id}"]`).textContent.replace(' (optional)', '');
+    const v = x.value.trim(); dd.textContent = x.tagName === 'SELECT' ? x.selectedOptions[0].text : x.dataset.private !== undefined ? (v ? 'Ending in ' + v.slice(-4) : x.placeholder) : v || 'None';
+    b.type = 'button'; b.className = 'link wchange'; b.dataset.to = i; b.textContent = 'Change'; b.setAttribute('aria-label', 'Change ' + dt.textContent);
+    dd.append(' ', b); row.append(dt, dd); list.append(row);
+  }));
+}
+function wizMove(f, to) { showSlide(f, to); const s = slides(f)[f.dataset.at]; (s.querySelector('input, select, textarea') || s.querySelector('button.go')).focus({ preventScroll: true }); f.scrollIntoView({ block: 'nearest' }); }
+const wizNext = f => {
+  const at = +f.dataset.at, bad = [...slides(f)[at].querySelectorAll('input, select, textarea')].find(x => !x.checkValidity());
+  if (bad) return bad.reportValidity();
+  wizMove(f, f.dataset.review ? slides(f).length - 1 : at + 1);
+};
+$('dash').addEventListener('click', e => {
+  const f = e.target.closest('.wiz'); if (!f) return;
+  if (e.target.closest('.wnext')) wizNext(f);
+  if (e.target.closest('.wback')) { delete f.dataset.review; wizMove(f, +f.dataset.at - 1); }
+  const c = e.target.closest('.wchange'); if (c) { f.dataset.review = 1; wizMove(f, +c.dataset.to); }
+});
+$('dash').addEventListener('input', e => { if (e.target.closest('.wiz')) wizTyped = true; });
+$('dash').addEventListener('keydown', e => {      // Enter continues, and never submits early
+  const f = e.target.closest('.wiz'); if (f && e.key === 'Enter' && ['INPUT', 'SELECT'].includes(e.target.tagName)) { e.preventDefault(); wizNext(f); }
 });
 
 // ----- windows on top of the page: a list's CSV file, a contact's profile -----
@@ -527,6 +566,7 @@ $('dash').addEventListener('submit', async e => {
     if (!d) throw Error();
     const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
+    if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);
     if (refused || (goalDirty && !goalsBefore.contains(f)) || (f.id === 'goalform' && rowsOpen)) { b.disabled = false; keep.push(goalsBefore); if (f.id === 'goalform' && !refused) goalFormTyped = false; } else goalFormTyped = false; keep.forEach(n => $(n.id).replaceWith(n)); goalCheck(); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
