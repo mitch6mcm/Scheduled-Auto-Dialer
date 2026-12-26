@@ -146,7 +146,7 @@ def test_charity_search(clean):
     clean.ans[0] = Ans(401); assert "did not accept the API key" in web.get("/goals/charities?q=red", **AUTH).text
 
 def test_countdown_to_when_it_can_change(clean):
-    get = lambda: web.get("/goals/settings", **AUTH).text; assert "Add a goal to see the countdown" in get() and 'class="mini"' not in get()
+    get = lambda: web.get("/goals/settings", **AUTH).text; assert "press Add to start the countdown" in get() and 'class="mini"' not in get()
     mark = lambda t: f'data-start="{t}" data-now="{clean.now[0]}"'; save(**FORM)
     for x in (get(), box()): assert "If this was turned on and locked, you could make changes in" in x and mark(T(14)) in x       # shown while off too
     clean.now[0] = T(15); assert "you could make changes now, and it would lock in" in get() and mark(T(0, 0, 22)) in get(); assert a.goal_lock() == (False, 0); clean.now[0] = T(9); post("/goals/toggle")

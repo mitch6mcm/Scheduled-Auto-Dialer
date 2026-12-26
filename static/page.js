@@ -380,7 +380,16 @@ $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs
 
 // ----- dial goals -----
 let goalDirty = false, goalAsked = 0;     // what you are typing is never replaced, except when the goals lock
-async function loadGoals() { if (goalDirty) return; goalAsked = Date.now(); await fill('goalbox', '/goals/settings'); countdown(); }
+async function loadGoals() {
+  goalAsked = Date.now();
+  if (!goalDirty) { await fill('goalbox', '/goals/settings'); return countdown(); }
+  try {          // something is typed but not saved: keep it, and only refresh the rule, its countdown and when the lock flips
+    const r = current(await fetch('/goals/settings')); if (!r.ok) return;
+    const d = new DOMParser().parseFromString(await r.text(), 'text/html');
+    for (const x of ['.about', '[data-flip]']) $('goalbox').querySelector(x).replaceWith(d.querySelector(x));
+    countdown();
+  } catch (e) {}
+}
 setInterval(() => {          // the lock opens or closes while the page is open
   const flip = +document.querySelector('[data-flip]')?.dataset.flip;
   if (!flip || Date.now() / 1000 + clockGap < flip + 6 || Date.now() - goalAsked < 20000 || $('goalbox').closest('[hidden]')) return;
@@ -408,7 +417,7 @@ async function goalSend(row, what) {      // the Add and Remove buttons: each ro
 const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
 let goalFormTyped = false;
 const goalCheck = () => { goalDirty = goalFormTyped || [...document.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved); };
-async function goalFresh() { goalCheck(); if (goalDirty) return; const t = $('goalsay').textContent; await loadGoals(); goalSay(t); }      // the countdown and order follow what was just saved
+async function goalFresh() { goalCheck(); const t = $('goalsay').textContent; await loadGoals(); goalSay(t); }      // the countdown and order follow what was just saved
 $('dash').addEventListener('click', async e => {
   if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
   const row = e.target.closest('.goalrow');
@@ -419,7 +428,7 @@ $('dash').addEventListener('click', async e => {
 });
 $('dash').addEventListener('input', e => {
   const row = e.target.closest('.goalrow');
-  if (row) { const b = row.querySelector('.goalput'); b.disabled = false; b.textContent = row.dataset.at ? 'Update' : 'Add'; goalCheck(); }
+  if (row) { const b = row.querySelector('.goalput'); b.disabled = false; b.textContent = row.dataset.at ? 'Update' : 'Add'; goalCheck(); goalSay(row.dataset.at ? 'Not saved yet. Press Update on that row.' : 'Not added yet. Press Add on that row.'); }
   if (e.target.closest('#goalform')) { goalFormTyped = true; goalCheck(); }
 });
 $('dash').addEventListener('keydown', e => {
