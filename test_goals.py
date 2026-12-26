@@ -144,3 +144,10 @@ def test_mistakes(clean):
 def test_charity_search(clean):
     clean.ans[0] = Ans(200, {"results": [{"id": "o1", "name": "Red <b>Cross", "city": "DC"}]}); x = web.get("/goals/charities?q=red", **AUTH).text; assert "Red &lt;b&gt;Cross" in x and 'value="o1"' in x
     clean.ans[0] = Ans(401); assert "did not accept the API key" in web.get("/goals/charities?q=red", **AUTH).text
+
+def test_countdown_to_when_it_can_change(clean):
+    get = lambda: web.get("/goals/settings", **AUTH).text; assert "make changes in" not in get() and "Locks again" not in get()
+    on(); mark = lambda t: f'data-start="{t}" data-now="{clean.now[0]}"'
+    for x in (get(), box()): assert "You can make changes in" in x and mark(T(14)) in x
+    clean.now[0] = T(14, 1); a.check_goals()
+    for x in (get(), box()): assert "Locks again in" in x and mark(T(0, 0, 22)) in x and "You can make changes in" not in x

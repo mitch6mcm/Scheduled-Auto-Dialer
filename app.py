@@ -2145,7 +2145,7 @@ def good_email(v):
 
 @app.get("/goals/settings")
 def goal_settings_page():
-    return render_template("goal_settings.html", goals=goal_view(), gset=goal_settings(), days="Mon Tue Wed Thu Fri Sat Sun".split())
+    return render_template("goal_settings.html", goals=goal_view(), gset=goal_settings(), now=time.time(), days="Mon Tue Wed Thu Fri Sat Sun".split())
 
 
 @app.post("/goals")

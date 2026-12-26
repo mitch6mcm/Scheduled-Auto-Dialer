@@ -380,10 +380,10 @@ $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs
 
 // ----- dial goals -----
 let goalDirty = false, goalAsked = 0;     // what you are typing is never replaced, except when the goals lock
-async function loadGoals() { if (goalDirty) return; goalAsked = Date.now(); await fill('goalbox', '/goals/settings'); }
+async function loadGoals() { if (goalDirty) return; goalAsked = Date.now(); await fill('goalbox', '/goals/settings'); countdown(); }
 setInterval(() => {          // the lock opens or closes while the page is open
   const flip = +document.querySelector('[data-flip]')?.dataset.flip;
-  if (!flip || Date.now() / 1000 < flip + 8 || Date.now() - goalAsked < 20000 || $('goalbox').closest('[hidden]')) return;
+  if (!flip || Date.now() / 1000 + clockGap < flip + 6 || Date.now() - goalAsked < 20000 || $('goalbox').closest('[hidden]')) return;
   goalDirty = false; loadGoals();
 }, 5000);
 const goalSay = t => { if ($('goalsay')) $('goalsay').textContent = t; };
@@ -533,10 +533,11 @@ setInterval(() => { if (!document.hidden && location.hash === '#reports') loadRe
 
 // ----- dialer -----
 // Counts down every second. Uses the server's clock, so a wrong computer clock does not matter.
-let clockGap = 0, gapFrom = '';
+let clockGap = 0; const gaps = new Map();       // each part of the page remembers the server time it was made at
 function countdown() {
   for (const e of document.querySelectorAll('[data-start]')) {
-    if (e.dataset.now !== gapFrom && !document.hidden) { gapFrom = e.dataset.now; clockGap = +gapFrom - Date.now() / 1000; }
+    if (gaps.has(e.dataset.now)) clockGap = gaps.get(e.dataset.now);
+    else if (!document.hidden) { if (gaps.size > 50) gaps.clear(); clockGap = +e.dataset.now - Date.now() / 1000; gaps.set(e.dataset.now, clockGap); }
     const left = Math.max(0, Math.ceil(+e.dataset.start - Date.now() / 1000 - clockGap));
     const t = { d: Math.floor(left / 86400), h: Math.floor(left / 3600) % 24, m: Math.floor(left / 60) % 60, s: left % 60 }, two = n => String(n).padStart(2, '0');
     if (e.className === 'mini') { e.textContent = (t.d ? t.d + 'd ' : '') + [t.h, t.m, t.s].map(two).join(':'); continue; }
