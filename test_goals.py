@@ -68,6 +68,13 @@ def test_restart_while_sending(clean):
 def test_monthly_limit(clean):
     on(real=True, cap="6"); a.check_goals(T(11)); a.check_goals(T(14)); assert [p for _, p in rows().values()] == ["waiting", "capped"]
 
+def test_daily_limit(clean):
+    on(real=True, daycap="6", cap="100"); a.check_goals(T(11)); a.check_goals(T(14)); assert [p for _, p in rows().values()] == ["waiting", "daycap"]
+    clean.now[0] = T(14, 1); assert "because of your daily limit" in web.get("/live", **AUTH).json["goals"]
+    a.check_goals(T(0, 1, 22)); a.check_goals(T(11, 0, 22)); assert a.one("select pay from goal_days where day='2026-12-22' and at='11:00'")["pay"] == "waiting"      # a new day starts over
+    x = post("/goals", **FORM | dict(daycap="50", cap="20")); assert "cannot be more than the monthly" in x; assert "daily limit must be" in post("/goals", **FORM | dict(daycap="0"))
+    assert 'name="daycap" min="1" step="0.01" value="6.00"' in web.get("/", **AUTH).text
+
 def test_server_was_down(clean):
     on(real=True); a.check_goals(T(11, 30)); assert rows()["11:00"] == ("excused", "")
     dials(10, T(12)); a.check_goals(T(15)); assert rows()["14:00"] == ("met", "")       # reached before the time, even if noticed late

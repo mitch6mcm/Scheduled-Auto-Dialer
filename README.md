@@ -48,6 +48,7 @@ It starts in **practice mode**, which only shows what you would have donated. To
 
 - The server checks each goal, so it counts even if your computer is off. If the server itself was down for more than 10 minutes after a goal was due, a missed goal is not counted.
 - With real donations on, changes to goals or days start tomorrow. Turning Dial goals off works right away.
+- A daily and a monthly limit are optional. A missed goal that would go over either one is not donated.
 - A donation is never sent again by itself if Pledge may already have it. Campaigns asks you to check instead.
 
 ## Dialing modes

@@ -1997,9 +1997,9 @@ def goal_days():
     return get_kv("goal_days") or "01234"
 
 
-def donated(month):
-    """Cents given or on the way this month. Ones that failed count too, because they can still be sent."""
-    return one("select sum(cents) n from goal_days where day like ? and pay in ('waiting','sending','sent','unsure','failed')", month + "%")["n"] or 0
+def donated(when):
+    """Cents given or on the way in a month (2026-12) or on a day (2026-12-21). Ones that failed count too, because they can still be sent."""
+    return one("select sum(cents) n from goal_days where day like ? and pay in ('waiting','sending','sent','unsure','failed')", when + "%")["n"] or 0
 
 
 def check_goals(now=None):
@@ -2016,8 +2016,8 @@ def check_goals(now=None):
             made, pay = dials_on(g["day"], due_at), ""
             result = "met" if made >= g["dials"] else "excused" if now - due_at > GOAL_LATE else "missed"
             if result == "missed":
-                cap = int(get_kv("goal_cap") or 0)
-                pay = "practice" if get_kv("goal_real") != "1" else "capped" if cap and donated(g["day"][:7]) + g["cents"] > cap else "waiting"
+                over = lambda k, when: int(get_kv(k) or 0) and donated(when) + g["cents"] > int(get_kv(k))
+                pay = ("practice" if get_kv("goal_real") != "1" else "daycap" if over("goal_daycap", g["day"]) else "capped" if over("goal_cap", g["day"][:7]) else "waiting")
             q("update goal_days set result=?, made=?, pay=? where day=? and at=?", result, made, pay, g["day"], g["at"])
 
 
@@ -2072,7 +2072,7 @@ def goal_view(now=None):
 
 def goal_settings():
     rows = q("select * from goals order by at")
-    return dict(rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
+    return dict(rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), daycap=int(get_kv("goal_daycap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
                 org=get_kv("goal_org"), first=get_kv("goal_first"), last=get_kv("goal_last"), email=get_kv("goal_email"), month=donated(goal_today(time.time()).isoformat()[:7]))
 
 
@@ -2118,9 +2118,14 @@ def save_goals():
     days = "".join(d for d in "0123456" if d in f.getlist("days"))
     if not days:
         return back("Not saved. Pick at least one day.")
-    cap = f.get("cap", "").strip()
-    if cap and not read_cents(cap, 100000):
-        return back("Not saved. The monthly limit must be at least $1, or empty for no limit.")
+    caps = {}
+    for k, name in (("daycap", "daily"), ("cap", "monthly")):
+        v = f.get(k, "").strip()
+        if v and not read_cents(v, 100000):
+            return back(f"Not saved. The {name} limit must be at least $1, or empty for no limit.")
+        caps[k] = read_cents(v, 100000) if v else 0
+    if caps["cap"] and caps["daycap"] > caps["cap"]:
+        return back("Not saved. The daily limit cannot be more than the monthly limit.")
     first, last, email = (" ".join(f.get(k, "").split())[:100] for k in ("first", "last", "email"))
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         return back("Not saved. Check the email address.")
@@ -2131,7 +2136,7 @@ def save_goals():
         changed = ([tuple(r) for r in q("select * from goals order by at")], goal_days()) != (rows, days)
         q("delete from goals")
         many("insert into goals values(?,?,?)", rows)
-        for k, v in dict(days=days, cap=str(read_cents(cap, 100000)) if cap else "", first=first, last=last, email=email).items():
+        for k, v in dict(days=days, cap=str(caps["cap"] or ""), daycap=str(caps["daycap"] or ""), first=first, last=last, email=email).items():
             set_kv("goal_" + k, v)
         on = get_kv("goal_on") == "1"
         if on and not real:
