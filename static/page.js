@@ -380,24 +380,51 @@ $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs
 // ----- dial goals -----
 let goalDirty = false, goalAsked = 0;     // what you are typing is never replaced, except when the goals lock
 async function loadGoals() { if (goalDirty) return; goalAsked = Date.now(); await fill('goalbox', '/goals/settings'); }
-addEventListener('input', e => { if (e.target.closest?.('#goalform')) goalDirty = true; });
 setInterval(() => {          // the lock opens or closes while the page is open
   const flip = +document.querySelector('[data-flip]')?.dataset.flip;
   if (!flip || Date.now() / 1000 < flip + 8 || Date.now() - goalAsked < 20000 || $('goalbox').closest('[hidden]')) return;
   goalDirty = false; loadGoals();
 }, 5000);
-function goalTotal() {      // the most a day can cost, as you type
-  const sum = [...document.querySelectorAll('#goalrows [name=amount]')].reduce((t, x) => t + (parseFloat(x.value) || 0), 0);
+const goalSay = t => { if ($('goalsay')) $('goalsay').textContent = t; };
+const goalUnsaved = r => !r.querySelector('.goalput').disabled && (r.dataset.at || [...r.querySelectorAll('input')].some(x => x.value));
+function goalTotal() {      // the most a day can cost, from the goals that are added
+  const sum = [...document.querySelectorAll('#goalrows .goalrow')].reduce((t, r) => t + (r.dataset.at ? parseFloat(r.querySelector('[name=amount]').value) || 0 : 0), 0);
   $('goalmost').textContent = '$' + sum.toLocaleString('en-US', { minimumFractionDigits: sum % 1 ? 2 : 0, maximumFractionDigits: 2 });
 }
+async function goalSend(row, what) {      // the Add and Remove buttons: each row is saved by itself
+  const v = n => row.querySelector(`[name=${n}]`).value, b = row.querySelectorAll('button'), was = [...b].map(x => x.disabled);
+  b.forEach(x => { x.disabled = true; });
+  let d;
+  try {
+    const r = await fetch('/goals/' + what, { method: 'POST', body: new URLSearchParams(what === 'add' ? { at: v('at'), dials: v('dials'), amount: v('amount'), old: row.dataset.at } : { at: row.dataset.at }) });
+    if (!r.ok) throw Error(); d = await r.json();
+  } catch (e) { d = { ok: false, text: 'That did not go through. Check your connection and try again.' }; }
+  b.forEach((x, i) => { x.disabled = was[i]; });
+  if (d.ok && what === 'add') { row.dataset.at = v('at'); b[0].textContent = 'Added'; b[0].disabled = true; }
+  if (d.ok && what === 'remove') row.remove();
+  goalTotal(); goalSay(d.text);
+}
 const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
-$('dash').addEventListener('click', e => {
-  if (e.target.id === 'goaladd') { goalDirty = true; $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
-  const x = e.target.closest('.goaldrop'); if (x) { goalDirty = true; x.closest('.goalrow').remove(); goalTotal(); }
+let goalFormTyped = false;
+const goalCheck = () => { goalDirty = goalFormTyped || [...document.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved); };
+$('dash').addEventListener('click', async e => {
+  if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
+  const row = e.target.closest('.goalrow');
+  if (row && e.target.closest('.goalput')) { if ([...row.querySelectorAll('input')].every(x => x.reportValidity())) { await goalSend(row, 'add'); goalCheck(); } }
+  if (row && e.target.closest('.goaldrop')) { if (row.dataset.at) await goalSend(row, 'remove'); else row.remove(); goalCheck(); }
   if (e.target.id === 'chargo') findCharity();
+  if (e.target.closest('[data-goals]')) setTimeout(() => $('goalbox').scrollIntoView(), 50);
 });
-$('dash').addEventListener('input', e => { if (e.target.closest('#goalrows')) goalTotal(); });
-$('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'charq') { e.preventDefault(); findCharity(); } });
+$('dash').addEventListener('input', e => {
+  const row = e.target.closest('.goalrow');
+  if (row) { const b = row.querySelector('.goalput'); b.disabled = false; b.textContent = row.dataset.at ? 'Update' : 'Add'; goalCheck(); }
+  if (e.target.closest('#goalform')) { goalFormTyped = true; goalCheck(); }
+});
+$('dash').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'charq') { e.preventDefault(); findCharity(); }
+  if (e.target.closest('.goalrow') && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.closest('.goalrow').querySelector('.goalput').click(); }
+});
 
 // ----- windows on top of the page: a list's CSV file, a contact's profile -----
 document.addEventListener('click', async e => {
@@ -500,7 +527,8 @@ $('dash').addEventListener('submit', async e => {
     if (!d) throw Error();
     const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
-    $('dash').innerHTML = d.innerHTML; if (f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || '')) { b.disabled = false; keep.push(f); goalDirty = true; } else goalDirty = false; keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
+    const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);
+    if (refused || (goalDirty && !goalsBefore.contains(f)) || (f.id === 'goalform' && rowsOpen)) { b.disabled = false; keep.push(goalsBefore); if (f.id === 'goalform' && !refused) goalFormTyped = false; } else goalFormTyped = false; keep.forEach(n => $(n.id).replaceWith(n)); goalCheck(); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });

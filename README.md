@@ -38,7 +38,7 @@ A campaign says who to call, how many, and when. Make one from a lead list on th
 **Lockdown mode** (a button on each campaign that is on, and a box when you save one) means it cannot be changed, turned off or deleted until its next start, and neither can the list it uses. It ends when the campaign starts, so a repeating campaign has to be locked again each time. You can still stop a session once it is running.
 
 ## Dial goals
-Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. While it is on, today's goals are at the top of **Campaigns**, with the dials left and the money at risk. Each one gets a check when you reach it. Dials are the day's total, counted as in Reports.
+Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. Press **Add** on a row to save it. Your goals are a timeline at the top of **Campaigns**, with the dials left and the money at risk, updated within a few seconds of each dial. Each one gets a check when you reach it. While Dial goals is off, the timeline still shows, but nothing is charged. Dials are the day's total, counted as in Reports.
 
 It starts in **practice mode**, which only shows what you would have donated. To send real donations through [Pledge](https://www.pledge.to/products/apis):
 

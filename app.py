@@ -2089,15 +2089,27 @@ def goal_view(now=None):
     """What the Dial goals box on the Campaigns page shows."""
     now = time.time() if now is None else now
     day, on = goal_today(now), get_kv("goal_on") == "1"
-    made, rows = dials_on(day.isoformat(), now + 60), []
-    for g in q("select * from goal_days where day=? order by at", day.isoformat()) if on else []:
-        state = g["result"] or ("met" if made >= g["dials"] else "open")
-        rows.append(dict(g) | {"state": state, "left": max(0, g["dials"] - (g["made"] if g["result"] else made)), "due": goal_time(g["day"], g["at"]),
-                               "pct": min(100, 100 * made // g["dials"])})
+    made, saved = dials_on(day.isoformat(), now + 60), q("select * from goals order by at")
+
+    def line(goals, live):
+        """Goals in a row. live: count today's dials toward them."""
+        out, before = [], 0
+        for g in goals:
+            due_at, past = goal_time(day.isoformat(), g["at"]), g.get("result", "")
+            n = g["made"] if past else dials_on(day.isoformat(), due_at) if now >= due_at else made
+            state = past or ("later" if not live else "met" if n >= g["dials"] else "missed" if now >= due_at and not on else "open")
+            fill = 100 if state == "met" else max(0, min(100, 100 * (n - before) // (g["dials"] - before))) if live and g["dials"] > before else 0
+            out.append(dict(g) | {"state": state, "left": max(0, g["dials"] - n), "due": due_at, "fill": fill})
+            before = g["dials"]
+        return out
+    today = [dict(r) for r in q("select * from goal_days where day=? order by at", day.isoformat())] if on else []
+    rows = line(today if on else [dict(g) for g in saved], True)
+    same = [(g["at"], g["dials"], g["cents"]) for g in saved] == [(g["at"], g["dials"], g["cents"]) for g in today]
+    later = line([dict(g) for g in saved], False) if on and not same else []
     then = next((DAY_NAMES[(day.weekday() + n) % 7] for n in range(1, 8) if str((day.weekday() + n) % 7) in goal_days()), "")
     total = lambda *states: sum(r["cents"] for r in rows if r["state"] in states)
     shut, flip = goal_lock(now)
-    return dict(on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, next=next((r for r in rows if r["state"] == "open"), None), then=then,
+    return dict(on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, later=later, next=next((r for r in rows if r["state"] == "open"), None), then=then,
                 kept=total("met"), risk=total("open"), lost=total("missed"), charity=get_kv("goal_charity") or "charity",
                 stuck=q("select * from goal_days where pay in ('failed','unsure') order by day, at"))
 
@@ -2138,10 +2150,10 @@ def goal_settings_page():
 
 @app.post("/goals")
 def save_goals():
-    f, new = request.form, {}
+    f = request.form
     with lock:
         shut = goals_locked()
-    if shut and not f.getlist("at"):      # locked: the page only sends your name and email
+    if shut and not f.getlist("days"):      # locked: the page only sends your name and email
         first, last, email = goal_person(f)
         if (email and not good_email(email)) or (get_kv("goal_real") == "1" and not (first and last and email)):
             return back("Not saved. Check your name and email.")
@@ -2150,27 +2162,6 @@ def save_goals():
         return back("Your details are saved.")
     if shut:
         return back("Not saved. " + goal_lock_message())
-    for at, dials, amount in zip(f.getlist("at"), f.getlist("dials"), f.getlist("amount")):
-        if not (at or dials or amount):
-            continue
-        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or at == "00:00":
-            return back("Not saved. Every goal needs a time.")
-        if not re.fullmatch(r"\d{1,5}", dials) or not int(dials):
-            return back(f"Not saved. Enter how many dials you need by {clock(at)}.")
-        cents = read_cents(amount, MAX_DOLLARS)
-        if not cents:
-            return back(f"Not saved. The amount for {clock(at)} must be from $1 to ${MAX_DOLLARS}.")
-        if at in new:
-            return back(f"Not saved. You have two goals at {clock(at)}.")
-        new[at] = (int(dials), cents)
-    rows = [(at, *new[at]) for at in sorted(new)]
-    if not rows:
-        return back("Not saved. Add at least one goal.")
-    if len(rows) > MAX_GOALS:
-        return back(f"Not saved. You can have up to {MAX_GOALS} goals.")
-    for a, b in zip(rows, rows[1:]):
-        if b[1] <= a[1]:
-            return back(f"Not saved. Dials add up over the day, so {clock(b[0])} needs more than the {a[1]} due by {clock(a[0])}.")
     days = "".join(d for d in "0123456" if d in f.getlist("days"))
     if not days:
         return back("Not saved. Pick at least one day.")
@@ -2191,20 +2182,58 @@ def save_goals():
     with lock:
         if goals_locked():
             return back("Not saved. " + goal_lock_message())
-        changed = ([tuple(r) for r in q("select * from goals order by at")], goal_days()) != (rows, days)
-        q("delete from goals")
-        many("insert into goals values(?,?,?)", rows)
+        changed = goal_days() != days
         for k, v in dict(days=days, cap=str(caps["cap"] or ""), daycap=str(caps["daycap"] or ""), first=first, last=last, email=email).items():
             set_kv("goal_" + k, v)
-        on = get_kv("goal_on") == "1"
-    return back("Goals saved." + (" The changes start tomorrow." if on and changed else "" if on else " Turn on Dial goals to use them."))
+    return back("Saved." + (" The new days start tomorrow." if changed and get_kv("goal_on") == "1" else ""))
+
+
+@app.post("/goals/add")
+def add_goal():
+    """The Add button on one goal. old: the time it was saved under before, when it is being changed."""
+    f = request.form
+    at, dials, cents, old = f.get("at", ""), f.get("dials", ""), read_cents(f.get("amount", ""), MAX_DOLLARS), f.get("old", "")
+    no = lambda text: {"ok": False, "text": "Not added. " + text}
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or at == "00:00":
+        return no("Every goal needs a time.")
+    if not re.fullmatch(r"\d{1,5}", dials) or not int(dials):
+        return no(f"Enter how many dials you need by {clock(at)}.")
+    if not cents:
+        return no(f"The amount for {clock(at)} must be from $1 to ${MAX_DOLLARS}.")
+    with lock:
+        if goals_locked():
+            return no(goal_lock_message())
+        others = {g["at"]: g["dials"] for g in q("select * from goals where at!=?", old)}
+        if at in others:
+            return no(f"You already have a goal at {clock(at)}.")
+        if len(others) >= MAX_GOALS:
+            return no(f"You can have up to {MAX_GOALS} goals.")
+        for t, n in others.items():
+            if (t < at and n >= int(dials)) or (t > at and n <= int(dials)):
+                first, last = sorted((t, at))
+                return no(f"Dials add up over the day, so {clock(last)} needs more dials than {clock(first)}.")
+        q("delete from goals where at=?", old)
+        q("insert into goals values(?,?,?)", at, int(dials), cents)
+    return {"ok": True, "text": f"{clock(at)} is {'updated' if old else 'added'}. See it at the top of Campaigns." + (" It starts tomorrow." if get_kv("goal_on") == "1" else " Dial goals is off, so nothing will be charged.")}
+
+
+@app.post("/goals/remove")
+def remove_goal():
+    at = request.form.get("at", "")
+    with lock:
+        if goals_locked():
+            return {"ok": False, "text": "Not removed. " + goal_lock_message()}
+        if get_kv("goal_on") == "1" and not one("select 1 from goals where at!=?", at):
+            return {"ok": False, "text": "Not removed. Turn Dial goals off before you remove your last goal."}
+        q("delete from goals where at=?", at)
+    return {"ok": True, "text": "Removed." + (" It is gone starting tomorrow." if get_kv("goal_on") == "1" else "")}
 
 
 @app.post("/goals/toggle")
 def toggle_goals():
     on = get_kv("goal_on") != "1"
     if on and not one("select 1 from goals"):
-        return back("Save at least one goal first.")
+        return back("Add at least one goal first.")
     with lock:
         if not on and goals_locked():
             return back("Still on. " + goal_lock_message())
