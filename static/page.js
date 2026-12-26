@@ -444,7 +444,7 @@ function wizSummary(f) {       // the last slide: every answer, each with a Chan
     const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd'), b = document.createElement('button');
     dt.textContent = f.querySelector(`label[for="${x.id}"]`).textContent.replace(' (optional)', '');
     const v = x.value.trim(); dd.textContent = x.tagName === 'SELECT' ? x.selectedOptions[0].text : x.dataset.private !== undefined ? (v ? 'Ending in ' + v.slice(-4) : x.placeholder) : v || 'None';
-    b.type = 'button'; b.className = 'link wchange'; b.dataset.to = i; b.textContent = 'Change'; b.setAttribute('aria-label', 'Change ' + dt.textContent);
+    b.type = 'button'; b.className = 'link wchange'; b.dataset.to = i; b.dataset.field = x.id; b.textContent = 'Change'; b.setAttribute('aria-label', 'Change ' + dt.textContent);
     dd.append(' ', b); row.append(dt, dd); list.append(row);
   }));
 }
@@ -458,7 +458,7 @@ $('dash').addEventListener('click', e => {
   const f = e.target.closest('.wiz'); if (!f) return;
   if (e.target.closest('.wnext')) wizNext(f);
   if (e.target.closest('.wback')) { delete f.dataset.review; wizMove(f, +f.dataset.at - 1); }
-  const c = e.target.closest('.wchange'); if (c) { f.dataset.review = 1; wizMove(f, +c.dataset.to); }
+  const c = e.target.closest('.wchange'); if (c) { f.dataset.review = 1; wizMove(f, +c.dataset.to); $(c.dataset.field).focus(); }
 });
 $('dash').addEventListener('input', e => { if (e.target.closest('.wiz')) wizTyped = true; });
 $('dash').addEventListener('keydown', e => {      // Enter continues, and never submits early

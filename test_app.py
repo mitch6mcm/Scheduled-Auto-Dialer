@@ -957,9 +957,9 @@ def test_companies_from_older_files():
     a.q("update leads set company=''"); a.set_kv("companies_filled", ""); a.fill_companies(); assert f() == ["Acme", ""]; a.q("update leads set company=''"); a.fill_companies(); assert f() == ["", ""]
 
 def test_voice_integrity_in_slides(tel):
-    x = card(regs()); assert x.count('class="slide"') == 11 and 'class="wiz"' in x and "Not submitted yet." in x and "Add this number</b> button here" in x and x.count('<button class="go">') == 1
+    x = card(regs()); assert x.count('class="slide"') == 5 and 'class="wiz"' in x and "Not submitted yet." in x and "Add this number</b> button here" in x and x.count('<button class="go">') == 1
     assert len(re.findall(r'<(?:input|select|textarea)[^>]* name="', x)) == 22 and "Numbers this registers" in x
-    post("/numbers/integrity", **BIZ); a.q("delete from kv where k='vi_wait'"); x = card(regs()); assert x.count('class="slide"') == 4 and "Save and submit when approved" in x
+    post("/numbers/integrity", **BIZ); a.q("delete from kv where k='vi_wait'"); x = card(regs()); assert x.count('class="slide"') == 2 and "Save and submit when approved" in x
 
 def test_a_number_bought_later_gets_a_button(tel):
     post("/numbers/register/integrity", **CALLS); p = vi(tel)
