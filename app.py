@@ -110,6 +110,9 @@ create table if not exists pools(id integer primary key, name text, match_area i
 create table if not exists pool_numbers(pool_id int, phone text, primary key(pool_id, phone));
 create table if not exists callbacks(id integer primary key, phone text, to_phone text, result text default 'missed', at real);
 create table if not exists campaign_leads(campaign_id int, lead_id int, primary key(campaign_id, lead_id));
+create table if not exists goals(at text primary key, dials int, cents int);
+create table if not exists goal_days(day text, at text, dials int, cents int, result text default '', made int default 0,
+  pay text default '', error text default '', tried real default 0, ref text default '', primary key(day, at));
 create index if not exists calls_at on calls(at);
 create index if not exists calls_phone on calls(phone, at);
 """
@@ -149,6 +152,7 @@ def init_db():
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
     con.execute("update calls set outcome='conversation' where outcome='answered' and duration>=?", (CONVERSATION,))   # earlier calls
+    con.execute("update goal_days set pay='unsure', error='RingAt restarted while this was being sent.' where pay='sending'")
     con.commit()
     con.close()
 
@@ -862,6 +866,9 @@ def run_scheduler():
                 threading.Thread(target=finish_waiting, daemon=True).start()
             if get_kv("sp_paused"):           # a lost notice must not leave the music off
                 music_soon()
+            check_goals()
+            if n % 6 == 0 and donations_due():
+                threading.Thread(target=send_donations, daemon=True).start()
             if n % 6 == 0 and sheet_due():
                 threading.Thread(target=daily_sheet, daemon=True).start()     # Google can be slow: never hold up dialing
         except Exception:
@@ -929,7 +936,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time())
+    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
 
 
 @app.get("/health")
@@ -953,7 +960,7 @@ def home():
                  (select name from list_files where list_id=l.id) file from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", page_v=PAGE_V, lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         campaigns=campaigns(),
-        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
+        dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), gset=goal_settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
         hours=(clock(f"{HOUR_START}:00"), clock(f"{HOUR_END}:00") if HOUR_END < 24 else ""), **live_data())
@@ -1798,7 +1805,7 @@ def history(i):
 @app.get("/live")
 def live():
     d = live_data()
-    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "next": render_template("next.html", **d)}
+    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
 
 
 @app.post("/settings")
@@ -1912,6 +1919,286 @@ def toggle_acct():
         return back("Save a number and confirm it by phone first.")
     set_kv("acct_on", "1" if on else "0")
     return back("Mobile calls are on." if on else "Mobile calls are off.")
+
+
+# ---------- dial goals: reach a number of dials by a time of day, or money goes to charity ----------
+PLEDGE_KEY = E("PLEDGE_API_KEY", "").strip()
+PLEDGE_TEST = E("PLEDGE_SANDBOX", "no").lower() == "yes"        # Pledge's practice system: nothing is charged
+PLEDGE_API = "https://api-staging.pledge.to/v1" if PLEDGE_TEST else "https://api.pledge.to/v1"
+MAX_GOALS, MAX_DOLLARS = 12, 500
+GOAL_LATE = 600               # seconds: if RingAt was down when a goal was due, and for this long after, the goal does not count
+DAY_NAMES = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+pay_lock = threading.Lock()
+
+
+class PledgeError(Exception):
+    """how: 'retry' it never arrived, 'failed' Pledge said no, 'unsure' it may have gone through, so never send it again by itself."""
+    def __init__(self, text, how):
+        super().__init__(text)
+        self.how = how
+
+
+def pledge(method, path, **k):
+    if not PLEDGE_KEY:
+        raise PledgeError("Pledge is not connected. Add PLEDGE_API_KEY on your server.", "failed")
+    try:
+        r = requests.request(method, PLEDGE_API + path, headers={"Authorization": f"Bearer {PLEDGE_KEY}"}, timeout=20, allow_redirects=False, **k)
+    except requests.ConnectTimeout:
+        raise PledgeError("Pledge could not be reached.", "retry")
+    except requests.RequestException:
+        raise PledgeError("The connection to Pledge dropped before it answered.", "unsure")
+    if r.status_code == 429:
+        raise PledgeError("Pledge is busy.", "retry")
+    if r.status_code >= 500:
+        raise PledgeError("Pledge had a problem and did not say if it went through.", "unsure")
+    if r.status_code in (401, 403):
+        raise PledgeError("Pledge did not accept the API key.", "failed")
+    if not 200 <= r.status_code < 300:
+        raise PledgeError(f"Pledge said no (error {r.status_code}): {r.text[:200]}", "failed")
+    try:
+        return r.json()
+    except ValueError:
+        return {}
+
+
+@app.template_filter("money")
+def money(cents):
+    return f"${cents // 100:,}" + (f".{cents % 100:02}" if cents % 100 else "")
+
+
+def goal_today(now):
+    return datetime.fromtimestamp(now, ZoneInfo(DEFAULT_TZ)).date()
+
+
+def goal_time(day, at):
+    h, m = map(int, at.split(":"))
+    d = Date.fromisoformat(day)
+    return datetime(d.year, d.month, d.day, h, m, tzinfo=ZoneInfo(DEFAULT_TZ)).timestamp()
+
+
+def dials_on(day, until):
+    """Dials that day before a time, counted the way Reports counts them."""
+    return one("select count(*) n from calls where at>=? and at<? and outcome!='failed'", goal_time(day, "00:00"), until)["n"]
+
+
+def plan_goals(now=None):
+    """Put today's goals in place, except any whose time has passed. Goals already decided today stay as they are."""
+    now = time.time() if now is None else now
+    day = goal_today(now)
+    q("delete from goal_days where day=? and result=''", day.isoformat())
+    if get_kv("goal_on") == "1" and str(day.weekday()) in goal_days():
+        for g in q("select * from goals"):
+            if goal_time(day.isoformat(), g["at"]) > now:
+                q("insert or ignore into goal_days(day,at,dials,cents) values(?,?,?,?)", day.isoformat(), g["at"], g["dials"], g["cents"])
+    set_kv("goal_planned", day.isoformat())
+
+
+def goal_days():
+    return get_kv("goal_days") or "01234"
+
+
+def donated(month):
+    """Cents given or on the way this month. Ones that failed count too, because they can still be sent."""
+    return one("select sum(cents) n from goal_days where day like ? and pay in ('waiting','sending','sent','unsure','failed')", month + "%")["n"] or 0
+
+
+def check_goals(now=None):
+    now = time.time() if now is None else now
+    if get_kv("goal_on") != "1":
+        return
+    with lock:
+        if get_kv("goal_planned") != goal_today(now).isoformat():
+            plan_goals(now)
+        for g in q("select * from goal_days where result='' order by day, at"):
+            due_at = goal_time(g["day"], g["at"])
+            if now < due_at:
+                continue
+            made, pay = dials_on(g["day"], due_at), ""
+            result = "met" if made >= g["dials"] else "excused" if now - due_at > GOAL_LATE else "missed"
+            if result == "missed":
+                cap = int(get_kv("goal_cap") or 0)
+                pay = "practice" if get_kv("goal_real") != "1" else "capped" if cap and donated(g["day"][:7]) + g["cents"] > cap else "waiting"
+            q("update goal_days set result=?, made=?, pay=? where day=? and at=?", result, made, pay, g["day"], g["at"])
+
+
+def donations_due(now=None):
+    return bool(one("select 1 from goal_days where pay='waiting' and tried<?", (time.time() if now is None else now) - 600))
+
+
+def send_donations():
+    if not pay_lock.acquire(blocking=False):
+        return
+    try:
+        for g in q("select * from goal_days where pay='waiting' and tried<? order by day, at", time.time() - 600):
+            donate(g)
+    finally:
+        pay_lock.release()
+
+
+def donate(g):
+    """Send one donation. It is written down as being sent first, so a crash can never send it twice."""
+    save = lambda pay, error="", ref="": q("update goal_days set pay=?, error=?, ref=?, tried=? where day=? and at=?", pay, error, ref, time.time(), g["day"], g["at"])
+    save("sending")
+    try:
+        r = pledge("POST", "/donations", json={"organization_id": get_kv("goal_org"), "amount": f"{g['cents'] / 100:.2f}", "email": get_kv("goal_email"),
+                   "first_name": get_kv("goal_first"), "last_name": get_kv("goal_last"), "metadata": f"RingAt dial goal {g['day']} {g['at']}"})
+        return save("sent", ref=str(r.get("id") or "") if isinstance(r, dict) else "")
+    except PledgeError as e:
+        how = "failed" if e.how == "retry" and time.time() - goal_time(g["day"], g["at"]) > 86400 else e.how
+        if how == "retry":
+            return save("waiting", str(e))
+        save(how, str(e))
+    except Exception:
+        log.exception("donation failed")
+        save("unsure", "Something went wrong while sending it.")
+    send_email("RingAt: a donation needs a look", f"The {money(g['cents'])} donation for {g['day']} at {clock(g['at'])} was not confirmed. Open Campaigns to see why.")
+
+
+def goal_view(now=None):
+    """What the Dial goals box on the Campaigns page shows."""
+    now = time.time() if now is None else now
+    day, on = goal_today(now), get_kv("goal_on") == "1"
+    made, rows = dials_on(day.isoformat(), now + 60), []
+    for g in q("select * from goal_days where day=? order by at", day.isoformat()) if on else []:
+        state = g["result"] or ("met" if made >= g["dials"] else "open")
+        rows.append(dict(g) | {"state": state, "left": max(0, g["dials"] - (g["made"] if g["result"] else made)), "due": goal_time(g["day"], g["at"]),
+                               "pct": min(100, 100 * made // g["dials"])})
+    then = next((DAY_NAMES[(day.weekday() + n) % 7] for n in range(1, 8) if str((day.weekday() + n) % 7) in goal_days()), "")
+    total = lambda *states: sum(r["cents"] for r in rows if r["state"] in states)
+    return dict(on=on, real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, next=next((r for r in rows if r["state"] == "open"), None), then=then,
+                kept=total("met"), risk=total("open"), lost=total("missed"), charity=get_kv("goal_charity") or "charity",
+                stuck=q("select * from goal_days where pay in ('failed','unsure') order by day, at"))
+
+
+def goal_settings():
+    rows = q("select * from goals order by at")
+    return dict(rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
+                org=get_kv("goal_org"), first=get_kv("goal_first"), last=get_kv("goal_last"), email=get_kv("goal_email"), month=donated(goal_today(time.time()).isoformat()[:7]))
+
+
+def real_missing():
+    return [t for ok, t in [(PLEDGE_KEY, "connect Pledge (PLEDGE_API_KEY on your server)"), (get_kv("goal_org"), "choose a charity"),
+                            (get_kv("goal_first") and get_kv("goal_last") and get_kv("goal_email"), "enter your name and email")] if not ok]
+
+
+def read_cents(v, high):
+    """'$7.50' to 750. None unless it is from 1 dollar to `high` dollars."""
+    v = v.strip().lstrip("$").replace(",", "")
+    if not re.fullmatch(r"\d{1,6}(\.\d{1,2})?", v):
+        return None
+    whole, _, part = v.partition(".")
+    cents = int(whole) * 100 + int((part + "00")[:2])
+    return cents if 100 <= cents <= high * 100 else None
+
+
+@app.post("/goals")
+def save_goals():
+    f, new = request.form, {}
+    for at, dials, amount in zip(f.getlist("at"), f.getlist("dials"), f.getlist("amount")):
+        if not (at or dials or amount):
+            continue
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or at == "00:00":
+            return back("Not saved. Every goal needs a time.")
+        if not re.fullmatch(r"\d{1,5}", dials) or not int(dials):
+            return back(f"Not saved. Enter how many dials you need by {clock(at)}.")
+        cents = read_cents(amount, MAX_DOLLARS)
+        if not cents:
+            return back(f"Not saved. The amount for {clock(at)} must be from $1 to ${MAX_DOLLARS}.")
+        if at in new:
+            return back(f"Not saved. You have two goals at {clock(at)}.")
+        new[at] = (int(dials), cents)
+    rows = [(at, *new[at]) for at in sorted(new)]
+    if not rows:
+        return back("Not saved. Add at least one goal.")
+    if len(rows) > MAX_GOALS:
+        return back(f"Not saved. You can have up to {MAX_GOALS} goals.")
+    for a, b in zip(rows, rows[1:]):
+        if b[1] <= a[1]:
+            return back(f"Not saved. Dials add up over the day, so {clock(b[0])} needs more than the {a[1]} due by {clock(a[0])}.")
+    days = "".join(d for d in "0123456" if d in f.getlist("days"))
+    if not days:
+        return back("Not saved. Pick at least one day.")
+    cap = f.get("cap", "").strip()
+    if cap and not read_cents(cap, 100000):
+        return back("Not saved. The monthly limit must be at least $1, or empty for no limit.")
+    first, last, email = (" ".join(f.get(k, "").split())[:100] for k in ("first", "last", "email"))
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return back("Not saved. Check the email address.")
+    real = get_kv("goal_real") == "1"
+    if real and not (first and last and email):
+        return back("Not saved. Real donations need your name and email.")
+    with lock:
+        changed = ([tuple(r) for r in q("select * from goals order by at")], goal_days()) != (rows, days)
+        q("delete from goals")
+        many("insert into goals values(?,?,?)", rows)
+        for k, v in dict(days=days, cap=str(read_cents(cap, 100000)) if cap else "", first=first, last=last, email=email).items():
+            set_kv("goal_" + k, v)
+        on = get_kv("goal_on") == "1"
+        if on and not real:
+            plan_goals()
+    return back("Goals saved." + (" Real donations are on, so today's goals stay as they were. The new ones start tomorrow." if on and real and changed else "" if on else " Turn on Dial goals to use them."))
+
+
+@app.post("/goals/toggle")
+def toggle_goals():
+    on = get_kv("goal_on") != "1"
+    if on and not one("select 1 from goals"):
+        return back("Save at least one goal first.")
+    with lock:
+        set_kv("goal_on", "1" if on else "0")
+        plan_goals()
+    return back("Dial goals are on. They are at the top of Campaigns." if on else "Dial goals are off.")
+
+
+@app.post("/goals/real")
+def toggle_real():
+    """Between practice, which only writes down what you would have donated, and real donations."""
+    real = get_kv("goal_real") != "1"
+    if real and real_missing():
+        return back("Still in practice mode. First: " + ", ".join(real_missing()) + ".")
+    with lock:
+        set_kv("goal_real", "1" if real else "0")
+        plan_goals()
+    return back(("Pledge's test system is on, so nothing is charged." if PLEDGE_TEST else "Real donations are on. A goal you miss from now on costs you money.") if real else "Practice mode is on. No money is sent.")
+
+
+@app.get("/goals/charities")
+def find_charities():
+    name = request.args.get("q", "").strip()
+    if len(name) < 2:
+        return render_template("charities.html", error="Type the charity's name first.", found=[])
+    try:
+        r = pledge("GET", "/organizations", params={"q": name})
+    except PledgeError as e:
+        return render_template("charities.html", error=str(e), found=[])
+    found = r if isinstance(r, list) else r.get("results") or r.get("data") or []
+    return render_template("charities.html", error="", found=[o for o in found if isinstance(o, dict) and o.get("id") and o.get("name")][:10])
+
+
+@app.post("/goals/charity")
+def choose_charity():
+    org, name = request.form.get("id", ""), " ".join(request.form.get("name", "").split())[:120]
+    if not re.fullmatch(r"[\w-]{1,80}", org) or not name:
+        return back("Not saved. Search for the charity again.")
+    set_kv("goal_org", org); set_kv("goal_charity", name)
+    return back(f"Your donations go to {name}.")
+
+
+@app.post("/goals/donation/<action>")
+def fix_donation(action):
+    """For a donation that failed or may not have gone through: send it again, or mark it as handled."""
+    if action not in ("send", "done"):
+        abort(404)
+    with pay_lock:
+        g = one("select * from goal_days where day=? and at=? and pay in ('failed','unsure')", request.form.get("day"), request.form.get("at"))
+        if not g:
+            return back("That donation is already taken care of.")
+        if action == "done":
+            q("update goal_days set pay='settled', error='' where day=? and at=?", g["day"], g["at"])
+            return back("Marked as taken care of.")
+        donate(g)
+    g = one("select * from goal_days where day=? and at=?", g["day"], g["at"])
+    return back("Donation sent." if g["pay"] == "sent" else "RingAt will try again in 10 minutes." if g["pay"] == "waiting" else f"Not confirmed. {g['error']}")
 
 
 @app.post("/twiml/confirm")

@@ -12,3 +12,4 @@ services:
       - {key: DASHBOARD_PASSWORD, sync: false}
       - {key: SECRET_KEY, generateValue: true}
       - {key: TIMEZONE, value: America/New_York}
+      - {key: PLEDGE_API_KEY, sync: false}      # optional: real donations for missed dial goals

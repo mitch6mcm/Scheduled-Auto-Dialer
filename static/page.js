@@ -377,6 +377,20 @@ $('dash').addEventListener('click', e => {
 });
 $('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && ['ba', 'bs'].includes(e.target.id)) findNumbers(); });
 
+// ----- dial goals -----
+function goalTotal() {      // the most a day can cost, as you type
+  const sum = [...document.querySelectorAll('#goalrows [name=amount]')].reduce((t, x) => t + (parseFloat(x.value) || 0), 0);
+  $('goalmost').textContent = '$' + sum.toLocaleString('en-US', { minimumFractionDigits: sum % 1 ? 2 : 0, maximumFractionDigits: 2 });
+}
+const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
+$('dash').addEventListener('click', e => {
+  if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
+  const x = e.target.closest('.goaldrop'); if (x) { x.closest('.goalrow').remove(); goalTotal(); }
+  if (e.target.id === 'chargo') findCharity();
+});
+$('dash').addEventListener('input', e => { if (e.target.closest('#goalrows')) goalTotal(); });
+$('dash').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'charq') { e.preventDefault(); findCharity(); } });
+
 // ----- windows on top of the page: a list's CSV file, a contact's profile -----
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-file], [data-contact]'), box = $('file'), no = e.target.closest('[data-block]');
@@ -462,7 +476,7 @@ async function refreshLive() {
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
-    for (const id of ['live', 'next', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
+    for (const id of ['goals', 'live', 'next', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
     countdown();
   } catch (e) {}
 }
@@ -478,7 +492,7 @@ $('dash').addEventListener('submit', async e => {
     if (!d) throw Error();
     const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
-    $('dash').innerHTML = d.innerHTML; keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
+    $('dash').innerHTML = d.innerHTML; if (f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || '')) { b.disabled = false; keep.push(f); } keep.forEach(n => $(n.id).replaceWith(n)); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
     const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
   } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
 });

@@ -37,6 +37,19 @@ A campaign says who to call, how many, and when. Make one from a lead list on th
 
 **Lockdown mode** (a button on each campaign that is on, and a box when you save one) means it cannot be changed, turned off or deleted until its next start, and neither can the list it uses. It ends when the campaign starts, so a repeating campaign has to be locked again each time. You can still stop a session once it is running.
 
+## Dial goals
+Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. While it is on, today's goals are at the top of **Campaigns**, with the dials left and the money at risk. Each one gets a check when you reach it. Dials are the day's total, counted as in Reports.
+
+It starts in **practice mode**, which only shows what you would have donated. To send real donations through [Pledge](https://www.pledge.to/products/apis):
+
+1. Make a Pledge account, add a payment method, and copy your API key from its Impact Hub.
+2. Set `PLEDGE_API_KEY` on the server. With a key for Pledge's test system, also set `PLEDGE_SANDBOX` to `yes`, and nothing is charged.
+3. In Settings, choose a charity, enter your name and email, and turn on **Real donations**.
+
+- The server checks each goal, so it counts even if your computer is off. If the server itself was down for more than 10 minutes after a goal was due, a missed goal is not counted.
+- With real donations on, changes to goals or days start tomorrow. Turning Dial goals off works right away.
+- A donation is never sent again by itself if Pledge may already have it. Campaigns asks you to check instead.
+
 ## Dialing modes
 Choose one on the **Settings** tab, under Dispositions, before a session starts. Turning one on turns the other off.
 

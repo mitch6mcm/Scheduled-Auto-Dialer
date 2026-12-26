@@ -1,0 +1,2 @@
+{% if error %}<p class="bad">{{ error }}</p>{% elif not found %}<p>No charities found. Try a shorter name.</p>{% endif %}
+{% for o in found %}<div class="char"><span><b>{{ o.name }}</b>{% if o.city or o.region %} <small>{{ [o.city, o.region]|select|join(', ') }}</small>{% endif %}</span><form method="post" action="/goals/charity"><input type="hidden" name="id" value="{{ o.id }}"><input type="hidden" name="name" value="{{ o.name }}"><button>Choose</button></form></div>{% endfor %}
