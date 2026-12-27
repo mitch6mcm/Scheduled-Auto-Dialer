@@ -689,7 +689,7 @@ def test_contact_profile(tel):
     tw("/twiml/inbound", From="+12125550111", To="+13055550101"); get = lambda i: web.get(f"/contacts/{i}", **AUTH)
     x = get(lead).text; assert "Ann &lt;i&gt;Lee" in x and "Met at expo" in x and "ann@example.com" in x and "other note" not in x and "Budget" not in x and "Morning" in x
     assert "<dt>Times called</dt><dd>3</dd>" in x and "1 minute or more</dt><dd>1</dd>" in x and "2 min 25 sec" in x and "Called you back</dt><dd>1</dd>" in x and "They called you" in x
-    assert "<b>1</b> Conversation" in x and "From (305) 555-0101" in x and "not counted" in x and x.index("They called you") < x.index("<b>Conversation</b>") < x.index("<b>Voicemail</b>") < x.index("<b>Interested</b>")
+    assert "<b>1</b> Conversation" in x and "From (305) 555-0101" in x and "not counted" in x and x.index("They called you") < x.index('data-was="conversation"') < x.index('data-was="voicemail"') < x.index('data-was="interested"')
     a.q("delete from list_files"); assert "Met at expo" not in get(lead).text and "Acme" in get(lead).text                       # older list without its file
     web.post("/dnc", data={"phone": "+12125550111"}, **AUTH); assert "Asked not to be called" in get(lead).text and get(99999).status_code == 404 and web.get(f"/contacts/{lead}").status_code == 401
 
@@ -983,3 +983,22 @@ def test_reporting_shows_everything_without_dials(fresh):
     for v, x in empty.items(): assert "<b>0</b> total dials" in x and "<h3>Outcomes</h3>" in x and "<h3>By day</h3>" in x and "Voicemail" in x and "<small>0%</small>" in x and "1 minute or more</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
     assert "<dt>First dial</dt><dd>None yet</dd>" in empty["view=day"] and "<dt>Last dial</dt><dd>None</dd>" in empty["view=day&back=3"] and empty["view=day"].count("<tr>") == 2 and '<tr class="sum">' in empty["view=week"]
     a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<b>1</b> total dial<" in x and "None yet" not in x and heads(x) == heads(empty["view=day"])
+
+def test_change_a_past_disposition(fresh):
+    upload(); l = a.one("select * from leads where phone='+12125550111'")
+    call = lambda out, at: a.q("insert into calls(lead_id,phone,outcome,at,ended,duration) values(?,?,?,?,1,70)", l["id"], l["phone"], out, at)
+    old, new, bad = call("no answer", 1e9), call("interested", 1.1e9), call("failed", 1.2e9); a.set_outcome(new, "interested")
+    change = lambda i, r: web.post(f"/calls/{i}/change", data={"result": r}, **AUTH).json
+    lead = lambda: a.one("select status, reason from leads where id=?", l["id"]); out = lambda i: a.one("select outcome from calls where id=?", i)["outcome"]
+    for page in (f"/contacts/{l['id']}", f"/contacts/{l['id']}/history", "/"):
+        x = web.get(page, **AUTH).text; assert x.count('class="res"') == 2 and f'data-outcome="{old}"' in x and f'data-outcome="{bad}"' not in x, page
+    assert change(old, "call back")["ok"] and out(old) == "call back" and lead()["reason"] == "interested"          # an older call does not change where they stand
+    d = change(new, "call back"); assert d == {"ok": True, "text": "Changed to Call back."} and (lead()["status"], lead()["reason"]) == ("callback", "call back")
+    assert "2</b> Call back" in web.get(f"/contacts/{l['id']}", **AUTH).text
+    for i, r in ((new, "nonsense"), (bad, "interested"), (999, "interested")): assert not change(i, r)["ok"]
+    assert web.post(f"/calls/{new}/change", data={"result": "interested"}).status_code == 401
+    assert "do-not-call list now" in change(old, "do not call")["text"] and a.one("select 1 from dnc where phone=?", l["phone"]) and lead()["status"] == "dnc"
+    assert "still on your do-not-call list" in change(old, "interested")["text"] and out(old) == "interested" and lead()["status"] == "dnc" and a.one("select 1 from dnc where phone=?", l["phone"])
+
+def test_changed_disposition_is_kept_when_turned_off(fresh):
+    assert a.choices("Old one")[-1] == "Old one" and len(a.choices("voicemail")) == len(set(a.choices("voicemail"))) and "dialing" not in a.choices()

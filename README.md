@@ -63,7 +63,7 @@ Choose one on the **Settings** tab, under Dispositions, before a session starts.
 ## Dispositions
 On the **Settings** tab, turn results on or off and add up to 12 of your own. Do not call always stays on. Deleting one keeps it on past calls and in Reporting. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
 
-In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reporting also shows how many calls lasted a minute or more, whatever they were marked.
+In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. You can change the disposition of a past call later, in the contact's profile, their History, or Recent calls. Reporting also shows how many calls lasted a minute or more, whatever they were marked.
 
 ### Music
 Under **Settings > Music**, **Connect Spotify** pauses your music when a lead picks up and starts it again when the call ends. It needs Spotify Premium. The owner of RingAt registers it once:

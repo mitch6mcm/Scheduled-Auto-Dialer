@@ -3036,6 +3036,39 @@ def call_result(i):
     return "", 204
 
 
+def choices(now=""):
+    """What a past call can be changed to: the dispositions you have on, the ones Autopilot marks, and what it is now."""
+    names = results() + ["voicemail", "conversation", "answered", "no answer", "busy"]
+    return list(dict.fromkeys(names + ([now] if now else [])))
+
+
+@app.context_processor
+def give_choices():
+    return dict(choices=choices)
+
+
+@app.post("/calls/<int:i>/change")
+def change_result(i):
+    """Go back to a call and change its disposition. Only the latest call decides what the contact shows."""
+    out = request.form.get("result", "")
+    with lock:
+        c = one("select * from calls where id=?", i)
+        if not c or c["outcome"] == "failed" or out not in choices(c["outcome"]):
+            return {"ok": False, "text": "Not changed. Refresh the page and try again."}
+        listed = bool(one("select 1 from dnc where phone=?", c["phone"]))
+        newest = one("select max(id) i from calls where lead_id=? and outcome!='failed'", c["lead_id"])["i"] == i
+        if newest or out == "do not call":
+            mark(c, out)
+        else:
+            q("update calls set outcome=?, marked=1 where id=?", out, i)
+    text = f"Changed to {label(out)}."
+    if out == "do not call":
+        text += " This number is on your do-not-call list now."
+    elif listed:
+        text += " This number is still on your do-not-call list, so it will not be called."
+    return {"ok": True, "text": text}
+
+
 def back(msg=""):
     if msg:
         flash(msg)

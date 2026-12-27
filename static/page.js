@@ -575,6 +575,31 @@ document.addEventListener('click', async e => {
   if (!$('fclose')) { const c = document.createElement('button'); c.id = 'fclose'; c.textContent = 'Close'; box.append(' ', c); }
 });
 
+// ----- change the disposition of a call you already made -----
+let toastTimer;
+function toast(t) {            // a short message, on top of whatever is open
+  let n = $('toast'); if (!n) { n = document.createElement('p'); n.id = 'toast'; n.setAttribute('role', 'status'); }
+  (document.querySelector('dialog[open]') || document.body).append(n); n.textContent = t; n.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.remove(), 6000);
+}
+document.addEventListener('change', async e => {
+  const x = e.target; if (!x.matches?.('select.res')) return;
+  const undo = () => { x.value = x.dataset.was; x.disabled = false; };
+  if (x.value === 'do not call' && !confirm('Put this person on your do-not-call list? They will never be called again, and this cannot be undone here.')) return undo();
+  x.disabled = true; let d;
+  try { const r = await fetch(`/calls/${x.dataset.outcome}/change`, { method: 'POST', body: new URLSearchParams({ result: x.value }) }); if (!r.ok) throw Error(); d = await r.json(); }
+  catch (y) { d = { ok: false, text: 'That did not go through. Check your connection and try again.' }; }
+  if (!d.ok) { undo(); return toast(d.text); }
+  x.dataset.was = x.value; x.disabled = false; x.blur();
+  const box = x.closest('#file'), who = box?.querySelector('[data-note^="/notes/contact/"]')?.dataset.note.split('/').pop(), row = x.closest('.hist')?.previousElementSibling.querySelector('[data-history]')?.dataset.history;
+  if (who) {                   // show the new totals, without losing a note being typed or your place
+    await Promise.all([...waiting.keys()].map(sendNote)); const at = box.querySelector('.fbody').scrollTop;
+    await fill('file', '/contacts/' + who); box.querySelector('.fbody')?.scrollTo(0, at);
+  }
+  if (!document.querySelector('[data-view=leads]').hidden) { await loadContacts(); if (row) document.querySelector(`[data-history="${row}"]`)?.click(); } else refreshLive();
+  toast(d.text);
+});
+
 // ----- reports -----
 const rep = { view: 'day', back: 0 };
 let repAsked = 0;
