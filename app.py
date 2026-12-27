@@ -996,6 +996,7 @@ def period(view, back_by, today):
 
 PERSON = ("interested", "not interested", "call back", "conversation", "answered")
 NOBODY = ("voicemail", "no answer", "busy", "you skipped", "dialing")
+REPORT_ORDER = ["no answer", "voicemail", "busy", "you skipped", "dialing", "answered", "conversation", "call back", "", "do not call", "not interested", "interested"]      # "" is your own
 MIN_PACE = 300            # seconds of dialing before dials per hour means anything
 
 
@@ -1017,8 +1018,10 @@ def rates(calls):
     pct = lambda x: f"{100 * x / n:.1f}".removesuffix(".0") + "%" if n else "0%"
     one_ = lambda x: dict(n=x, rate=pct(x), per=per(x))
     count = lambda k: sum(c["outcome"] == k for c in calls)
-    return dict(main=[("Answer", "answer", one_(answers)), ("Unanswered", "unanswered dial", one_(n - answers)), ("Interested", "interested lead", one_(count("interested"))),
-                      ("Not interested", "not interested lead", one_(count("not interested")))], each={k: one_(count(k)) for k in {c["outcome"] for c in calls}}, none=one_(0),
+    talks = sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in calls)      # whatever result was marked
+    # in the order a dial goes: nobody, a person, a real conversation, no, yes
+    return dict(main=[("Unanswered", "unanswered dial", one_(n - answers)), ("Answer", "answered dial", one_(answers)), ("Conversation", "conversation", one_(talks)),
+                      ("Not interested", "not interested lead", one_(count("not interested"))), ("Interested", "interested lead", one_(count("interested")))], each={k: one_(count(k)) for k in {c["outcome"] for c in calls}}, none=one_(0),
                 hours=busy / 3600, pace="0" if not n else per(busy / 3600) if busy >= MIN_PACE else None)
 
 
@@ -1051,7 +1054,7 @@ def report():
             box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
     if view == "day":            # a day without dials still gets its row, all zeros
         days.setdefault(a, {})
-    cols = report_columns(total)
+    cols = sorted(report_columns(total), key=lambda c: REPORT_ORDER.index(c[0] if c[0] in REPORT_ORDER else ""))
     table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d], rates(by_day.get(d, []))) for d in sorted(days, reverse=True)]
     return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks, rate=rates([c for cs in by_day.values() for c in cs]),
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
