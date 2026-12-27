@@ -1917,6 +1917,11 @@ def save_acct():
     return back("Calling that phone now. Answer it and press 1 to confirm.")
 
 
+@app.get("/accountability")
+def acct_page():
+    return render_template("mobile.html", acct=acct(), set=settings())
+
+
 @app.post("/accountability/toggle")
 def toggle_acct():
     on = get_kv("acct_on") != "1"

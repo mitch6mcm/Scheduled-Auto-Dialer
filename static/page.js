@@ -1,5 +1,5 @@
 // Everything is on one page, so moving between sections never drops the call.
-const $ = i => document.getElementById(i), hasHeadset = !!$('audio');
+const $ = i => document.getElementById(i), onPage = (type, f) => [$('dash'), $('newcamp')].forEach(x => x.addEventListener(type, f)), hasHeadset = !!$('audio');
 let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
@@ -237,7 +237,7 @@ async function connect() {
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
         call = c; normalSound(); c.on('messageReceived', m => ringSignal(m.content));
-        c.on('accept', () => { show(true, 'On a session'); location.hash = 'campaigns'; });
+        c.on('accept', () => { show(true, 'On a session'); $('newcamp').close(); location.hash = 'campaigns'; });      // the popup would cover the call buttons
         for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); } });
         c.accept();
       });
@@ -418,7 +418,7 @@ const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('cha
 let goalFormTyped = false;
 const goalCheck = () => { goalDirty = goalFormTyped || [...document.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved); };
 async function goalFresh() { goalCheck(); const t = $('goalsay').textContent; await loadGoals(); goalSay(t); }      // the countdown and order follow what was just saved
-$('dash').addEventListener('click', async e => {
+onPage('click', async e => {
   if (e.target.id === 'goaladd') { $('goalrows').append($('goalrow').content.cloneNode(true)); $('goalrows').lastElementChild.querySelector('input').focus(); }
   const row = e.target.closest('.goalrow');
   if (row && e.target.closest('.goalput')) { if ([...row.querySelectorAll('input')].every(x => x.reportValidity())) { await goalSend(row, 'add'); await goalFresh(); } }
@@ -426,12 +426,12 @@ $('dash').addEventListener('click', async e => {
   if (e.target.id === 'chargo') findCharity();
   if (e.target.closest('[data-goals]')) setTimeout(() => $('goalbox').scrollIntoView(), 50);
 });
-$('dash').addEventListener('input', e => {
+onPage('input', e => {
   const row = e.target.closest('.goalrow');
   if (row) { const b = row.querySelector('.goalput'); b.disabled = false; b.textContent = row.dataset.at ? 'Update' : 'Add'; goalCheck(); goalSay(row.dataset.at ? 'Not saved yet. Press Update on that row.' : 'Not added yet. Press Add on that row.'); }
   if (e.target.closest('#goalform')) { goalFormTyped = true; goalCheck(); }
 });
-$('dash').addEventListener('keydown', e => {
+onPage('keydown', e => {
   if (e.key !== 'Enter') return;
   if (e.target.id === 'charq') { e.preventDefault(); findCharity(); }
   if (e.target.closest('.goalrow') && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.closest('.goalrow').querySelector('.goalput').click(); }
@@ -474,6 +474,77 @@ $('dash').addEventListener('input', e => { if (e.target.closest('.wiz')) wizType
 $('dash').addEventListener('keydown', e => {      // Enter continues, and never submits early
   const f = e.target.closest('.wiz'); if (f && e.key === 'Enter' && ['INPUT', 'SELECT'].includes(e.target.tagName)) { e.preventDefault(); wizNext(f); }
 });
+
+// ----- new campaign: a popup with steps -----
+// The Dial goals and Mobile steps are the real sections from Settings, moved into the popup while it is open, so they always match.
+const popup = $('newcamp'), steps = [...popup.querySelectorAll('.ncstep')];
+let popupAt = 0;
+const popupSay = t => { $('ncsay').textContent = t.trim(); $('ncsay').hidden = !t.trim(); };
+function popupTake(s) {        // move a section from the page into its step, and mark where it came from
+  const id = s.dataset.has, n = $('dash').querySelector('#' + id); if (!n) return;
+  const mark = document.createElement('i'); mark.hidden = true; mark.dataset.home = id;
+  n.replaceWith(mark); const old = s.querySelector('#' + id);
+  if (old && id === 'newbox') return;            // what you typed for the campaign stays
+  old ? old.replaceWith(n) : s.append(n); n.hidden = false;
+}
+function popupHome() {         // and back again
+  for (const s of steps) {
+    const n = s.querySelector('#' + s.dataset.has), mark = $('dash').querySelector(`[data-home=${s.dataset.has}]`);
+    if (n && mark) { n.hidden = s.dataset.has === 'newbox'; mark.replaceWith(n); } else n?.remove();
+  }
+}
+const isOn = q => popup.querySelector(q)?.getAttribute('aria-checked') === 'true';
+function popupNow() {          // says plainly whether each one is on
+  $('ncgoals').textContent = `Dial goals are ${isOn('[aria-labelledby=gonl]') ? 'on' : 'off'}.`;
+  if ($('ncmob')) $('ncmob').textContent = isOn('#mobile .switch') ? 'Mobile is on. Your phone rings if this computer is not connected when a session starts.' : 'Mobile is off. If this computer is not connected when a session starts, no leads are called.';
+}
+function popupShow(n) {
+  popupAt = n; steps.forEach((s, i) => { s.hidden = i !== n; }); popupSay(''); popupNow();
+  $('nctitle').textContent = steps[n].dataset.title; $('ncat').textContent = `Step ${n + 1} of ${steps.length}`; $('ncat').style.setProperty('--done', 100 * (n + 1) / steps.length + '%');
+  $('ncback').hidden = !n; $('ncnext').textContent = n === steps.length - 1 ? 'Save campaign' : 'Continue'; popup.querySelector('.ncbody').scrollTo(0, 0);
+}
+function popupAfter(f) {       // a form was saved and the page behind was replaced
+  const made = f.closest('#newbox') && !/^Not saved/.test(document.querySelector('.note')?.textContent.trim() || '');
+  if (made) { f.closest('#newbox').remove(); popup.close(); popupHome(); return; }
+  steps.forEach(popupTake); if (f.closest('#newbox')) popupShow(0); else popupNow();
+}
+async function goalsSettled() {        // what is typed but not saved in the goals step gets saved; false if it can not be
+  for (const row of [...document.querySelectorAll('#goalrows .goalrow')].filter(goalUnsaved)) {
+    if (![...row.querySelectorAll('input')].every(x => x.reportValidity())) return false;
+    await goalSend(row, 'add'); if (goalUnsaved(row)) { popupSay($('goalsay').textContent); return false; }
+  }
+  await goalFresh(); if (!goalFormTyped) return true;
+  if (!$('goalform').reportValidity()) return false;
+  await saveForm({ target: $('goalform'), preventDefault() {} }); return !goalFormTyped;
+}
+function campaignProblem(f) {
+  const bad = [...f.elements].find(x => x.offsetParent && !x.checkValidity()); if (bad) { bad.reportValidity(); return ' '; }
+  if (f.elements.when.value === 'repeat' && !f.querySelector('[name=days]:checked')) return 'Pick at least one day.';
+  if (f.elements.when.value === 'once' && !f.elements.date.value) return 'Pick a date.';
+  return '';
+}
+async function popupNext() {
+  const has = steps[popupAt].dataset.has, form = popup.querySelector('#newbox form'), go = $('ncnext'); if (go.disabled) return;
+  if (has === 'newbox') { const t = campaignProblem(form); if (t) return popupSay(t); }
+  if (has === 'mobile') { const x = $('ap'); if (x.value.trim() && x.value !== x.defaultValue) return popupSay('You typed a mobile number but have not saved it. Press the button next to it, or clear the number.'); }
+  go.disabled = true;
+  try {
+    if (has === 'goalbox' && !(await goalsSettled())) return;
+    if (popupAt < steps.length - 1) popupShow(popupAt + 1); else await saveForm({ target: form, preventDefault() {} });
+  } finally { go.disabled = false; }
+}
+$('dash').addEventListener('click', e => {
+  if (e.target.id !== 'newgo') return;
+  steps.forEach(popupTake); popupShow(0); popup.showModal(); goalFresh().then(popupNow); $('nname').focus();
+});
+$('ncnext').onclick = popupNext; $('ncback').onclick = () => popupShow(popupAt - 1); $('ncx').onclick = () => popup.close();
+popup.addEventListener('close', popupHome);
+popup.addEventListener('click', e => { if (e.target.closest('a[href^="#"]')) popup.close(); });
+popup.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.closest('#newbox') && e.target.tagName === 'INPUT') { e.preventDefault(); popupNext(); } });
+setInterval(async () => {      // waiting for someone to press 1 on that phone
+  const m = $('mobile'); if (!m?.offsetParent || !m.querySelector('[data-unconfirmed]') || document.activeElement?.id === 'ap' || document.hidden) return;
+  try { const r = await fetch('/accountability'); if (r.ok) { const h = await r.text(); if (!h.includes('data-unconfirmed') && $('mobile')) { $('mobile').innerHTML = h; popupNow(); if (popup.open) popupSay('Your phone is confirmed. Turn Mobile on to use it.'); } } } catch (e) {}
+}, 4000);
 
 // ----- windows on top of the page: a list's CSV file, a contact's profile -----
 document.addEventListener('click', async e => {
@@ -567,10 +638,10 @@ async function refreshLive() {
 }
 setInterval(refreshLive, 3000);
 // Save forms in the background: a normal page load would disconnect the headset.
-$('dash').addEventListener('submit', async e => {
+async function saveForm(e) {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const f = e.target, b = f.querySelector('button') || {}, stay = !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
@@ -579,9 +650,10 @@ $('dash').addEventListener('submit', async e => {
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);
-    if (refused || (goalDirty && !goalsBefore.contains(f)) || (f.id === 'goalform' && rowsOpen)) { b.disabled = false; keep.push(goalsBefore); if (f.id === 'goalform' && !refused) goalFormTyped = false; } else goalFormTyped = false; keep.forEach(n => $(n.id).replaceWith(n)); goalCheck(); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
-    const n = document.querySelector('.note'); if (n && stay) setTimeout(() => n.remove(), 7000);
-  } catch (x) { b.disabled = false; $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
-});
+    if (refused || (goalDirty && !goalsBefore.contains(f)) || (f.id === 'goalform' && rowsOpen)) { b.disabled = false; keep.push(goalsBefore); if (f.id === 'goalform' && !refused) goalFormTyped = false; } else goalFormTyped = false; keep.forEach(n => $(n.id).replaceWith(n)); if ($('newcamp').open) popupAfter(f); goalCheck(); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);
+    const n = document.querySelector('.note'); if (n && $('newcamp').open) { popupSay(n.textContent); n.remove(); } else if (n && stay) setTimeout(() => n.remove(), 7000);
+  } catch (x) { b.disabled = false; if (inPopup) return popupSay('That did not go through. Check your connection and try again.'); $('oops').hidden = false; $('oops').textContent = 'That did not go through. Check your connection and try again.'; scrollTo(0, 0); }
+}
+onPage('submit', saveForm);
 banner(); screen(); countdown();
 if (hasHeadset) autoConnect();
