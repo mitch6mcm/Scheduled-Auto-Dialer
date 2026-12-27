@@ -1019,6 +1019,8 @@ def report():
             box[k] = box.get(k, 0) + 1
             box["dials"] = box.get("dials", 0) + 1
             box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
+    if view == "day":            # a day without dials still gets its row, all zeros
+        days.setdefault(a, {})
     cols = report_columns(total)
     table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d]) for d in sorted(days, reverse=True)]
     return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks,
@@ -1047,7 +1049,7 @@ def google(method, url, token=None, **k):
     err = body.get("error")
     if err == "invalid_grant":
         set_kv("gs_refresh", "")
-        raise SheetError("Google ended the connection. Click Reconnect in Reports, under Google Sheet.")
+        raise SheetError("Google ended the connection. Click Reconnect in Reporting, under Google Sheet.")
     e = SheetError("Google said: " + (err.get("message", "") if isinstance(err, dict) else f"{err} {body.get('error_description', '')}").strip())
     e.status = r.status_code
     raise e
@@ -1061,7 +1063,7 @@ def google_token():
 
 
 def day_numbers(days):
-    """[(heading, name)], {day: numbers} for the sheet. Same counting as Reports."""
+    """[(heading, name)], {day: numbers} for the sheet. Same counting as Reporting."""
     tz, out, total = ZoneInfo(DEFAULT_TZ), {d: {"dials": 0, "talks": 0} for d in days}, {}
     stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
     for r in q("select at, outcome, duration from calls where outcome!='failed' and at>=? and at<?", stamp(min(days)), stamp(max(days) + timedelta(days=1))):
@@ -1171,7 +1173,7 @@ def tabs_of(info):
 
 
 def remember(info, tab, row, head):
-    """What the Reports page shows, so that it does not have to ask Google every time."""
+    """What the Reporting page shows, so that it does not have to ask Google every time."""
     set_kv("gs_url", info["spreadsheetUrl"])
     set_kv("gs_seen", json.dumps(dict(title=info.get("properties", {}).get("title", ""), tab=str(tab["sheetId"]), row=row + 1, heads=head,
                                       tabs=[[str(t["sheetId"]), t["title"]] for t in tabs_of(info)])))
@@ -1222,9 +1224,9 @@ def write_days(days):
     remember(info, tab, row, head)
     day_col = next((c for c, k in cols.items() if k == "date"), None)
     if day_col is None:
-        raise SheetError("RingAt cannot find the date column in your sheet. " + ("Set it under Columns, on the Google Sheet tab in Reports." if picked else "Name one heading Date, then click Send now."))
+        raise SheetError("RingAt cannot find the date column in your sheet. " + ("Set it under Columns, on the Google Sheet tab in Reporting." if picked else "Name one heading Date, then click Send now."))
     if len(cols) < 2:
-        raise SheetError("None of the headings in your sheet match a RingAt number yet. Set them under Columns, on the Google Sheet tab in Reports.")
+        raise SheetError("None of the headings in your sheet match a RingAt number yet. Set them under Columns, on the Google Sheet tab in Reporting.")
     today, rows, filled = max(days), {}, 0
     for i, v in enumerate(read_cells(sid, f"{name}{letters(day_col)}:{letters(day_col)}", token)):
         if i > row and v and v[0] != "":
@@ -1995,7 +1997,7 @@ def goal_time(day, at):
 
 
 def dials_on(day, until):
-    """Dials that day before a time, counted the way Reports counts them."""
+    """Dials that day before a time, counted the way Reporting counts them."""
     return one("select count(*) n from calls where at>=? and at<? and outcome!='failed'", goal_time(day, "00:00"), until)["n"]
 
 

@@ -12,7 +12,7 @@
 <div class="w repeat once"><label class="in"><input type="checkbox" name="lockdown" value="1"><span><b>Lockdown mode</b>: once saved, you cannot change it, turn it off or delete it until it starts</span></label></div>
 {% if c %}<button class="go">Save campaign</button>{% endif %}</form>{% endmacro %}
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RingAt</title><link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-{% include 'style.html' %}<header><nav aria-label="Main"><b><a id="home" href="/" title="Refresh and go to Campaigns"><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</a></b><a href="#" data-tab="campaigns">Campaigns</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reports</a><a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dot"></span><span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
+{% include 'style.html' %}<header><nav aria-label="Main"><b><a id="home" href="/" title="Refresh and go to Campaigns"><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</a></b><a href="#" data-tab="campaigns">Campaigns</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reporting</a><a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dot"></span><span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
 <main id="dash"><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
@@ -46,8 +46,8 @@
 <div id="pnew"><label for="pn">Its name</label><input id="pn" name="name" maxlength="60" placeholder="Hot leads"></div>
 <button class="go" name="do" value="add">Add to campaign</button><button class="stop" name="do" value="remove" id="premove" hidden>Remove from this campaign</button><button type="button" id="pclear">Clear</button></form></section>
 </div>
-<div data-view="reports" hidden><h1>Reports</h1>
-<div class="seg" role="group" aria-label="Reports"><button type="button" data-period="day">Today</button><button type="button" data-period="week">Week</button><button type="button" data-period="month">Month</button><button type="button" data-period="all">All time</button><button type="button" data-period="sheet">Google Sheet</button></div>
+<div data-view="reports" hidden><h1>Reporting</h1>
+<div class="seg" role="group" aria-label="Reporting"><button type="button" data-period="day">Today</button><button type="button" data-period="week">Week</button><button type="button" data-period="month">Month</button><button type="button" data-period="all">All time</button><button type="button" data-period="sheet">Google Sheet</button></div>
 <section id="report"><p>Loading report.</p></section>
 <div id="gsbox" hidden></div></div>
 <div data-view="numbers" hidden><p><a href="#settings">Back to settings</a></p><h1>Phone numbers</h1>

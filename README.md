@@ -38,7 +38,7 @@ A campaign says who to call, how many, and when. Make one from a lead list on th
 **Lockdown mode** (a button on each campaign that is on, and a box when you save one) means it cannot be changed, turned off or deleted until its next start, and neither can the list it uses. It ends when the campaign starts, so a repeating campaign has to be locked again each time. You can still stop a session once it is running.
 
 ## Dial goals
-Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. Press **Add** on a row to save it. Your goals are a timeline at the top of **Campaigns**, with the dials left and the money at risk, updated within a few seconds of each dial. Each one gets a check when you reach it. While Dial goals is off, the timeline still shows, but nothing is charged. Dials are the day's total, counted as in Reports.
+Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. Press **Add** on a row to save it. Your goals are a timeline at the top of **Campaigns**, with the dials left and the money at risk, updated within a few seconds of each dial. Each one gets a check when you reach it. While Dial goals is off, the timeline still shows, but nothing is charged. Dials are the day's total, counted as in Reporting.
 
 It starts in **practice mode**, which only shows what you would have donated. To send real donations through [Pledge](https://www.pledge.to/products/apis):
 
@@ -61,9 +61,9 @@ Choose one on the **Settings** tab, under Dispositions, before a session starts.
 - **Manual** has no voicemail detection. After each call it waits until you mark a result, then dials the next lead. On a phone, use the keypad. The keys are listed on the **Settings** tab.
 
 ## Dispositions
-On the **Settings** tab, turn results on or off and add up to 12 of your own. Do not call always stays on. Deleting one keeps it on past calls and in Reports. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
+On the **Settings** tab, turn results on or off and add up to 12 of your own. Do not call always stays on. Deleting one keeps it on past calls and in Reporting. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
 
-In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reports also show how many calls lasted a minute or more, whatever they were marked.
+In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. Reporting also shows how many calls lasted a minute or more, whatever they were marked.
 
 ### Music
 Under **Settings > Music**, **Connect Spotify** pauses your music when a lead picks up and starts it again when the call ends. It needs Spotify Premium. The owner of RingAt registers it once:
@@ -76,7 +76,7 @@ Under **Settings > Music**, **Connect Spotify** pauses your music when a lead pi
 Spotify limits new apps to 5 people and non-commercial use, so this is not something to sell without their approval.
 
 ### Google Sheet
-Under **Reports > Google Sheet**, **Connect Google Sheets**, then **Make a new sheet**, makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
+Under **Reporting > Google Sheet**, **Connect Google Sheets**, then **Make a new sheet**, makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
 
 RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
 
@@ -94,8 +94,8 @@ Under **Lead lists**, click a list name to see its contacts, or its **CSV file**
 
 Each profile has a notes box for the person and one for every call. During a session, the call screen shows the person's notes and has a box for notes on that call. Notes save by themselves. The downloaded call log includes the call notes. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
-## Reports
-The **Reports** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
+## Reporting
+The **Reporting** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
 
 ## Phone numbers
 Under **Settings**, open **Manage phone numbers**.
