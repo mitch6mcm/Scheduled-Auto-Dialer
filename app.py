@@ -994,6 +994,34 @@ def period(view, back_by, today):
     return a, a + timedelta(days=1), f"{a:%A, %B} {a.day}, {a.year}"
 
 
+PERSON = ("interested", "not interested", "call back", "conversation", "answered")
+NOBODY = ("voicemail", "no answer", "busy", "you skipped", "dialing")
+MIN_PACE = 300            # seconds of dialing before dials per hour means anything
+
+
+def person_answered(c):
+    """Did a person pick up? Voicemail is not an answer. Do not call and your own dispositions count if the call was picked up."""
+    return c["outcome"] in PERSON or c["outcome"] not in NOBODY and bool(c["answered"] or c["duration"])
+
+
+def rates(calls):
+    """Rates for some dials. Time dialing is from the first dial of each session to the end of its last call, so breaks between sessions do not count."""
+    n, spans = len(calls), {}
+    answers = sum(map(person_answered, calls))
+    for c in calls:
+        k = (c["session_id"], c["day"])
+        a, b = spans.get(k, (c["at"], 0))
+        spans[k] = min(a, c["at"]), max(b, c["at"] + c["duration"])
+    busy = sum(b - a for a, b in spans.values())
+    per = lambda x: f"{n / x:.1f}".removesuffix(".0") if x else None
+    pct = lambda x: f"{100 * x / n:.1f}".removesuffix(".0") + "%" if n else "0%"
+    one_ = lambda x: dict(n=x, rate=pct(x), per=per(x))
+    count = lambda k: sum(c["outcome"] == k for c in calls)
+    return dict(main=[("Answer", "answer", one_(answers)), ("Unanswered", "unanswered dial", one_(n - answers)), ("Interested", "interested lead", one_(count("interested"))),
+                      ("Not interested", "not interested lead", one_(count("not interested")))], each={k: one_(count(k)) for k in {c["outcome"] for c in calls}}, none=one_(0),
+                hours=busy / 3600, pace="0" if not n else per(busy / 3600) if busy >= MIN_PACE else None)
+
+
 @app.get("/report")
 def report():
     view = request.args.get("view")
@@ -1002,19 +1030,21 @@ def report():
     tz = ZoneInfo(DEFAULT_TZ)
     if view == "all":
         back_by, title = 0, "All time"
-        rows = q("select at, outcome, duration from calls")
+        rows = q("select at, outcome, duration, answered, session_id from calls")
     else:
         a, b, title = period(view, back_by, datetime.now(tz).date())
         stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
-        rows = q("select at, outcome, duration from calls where at>=? and at<?", stamp(a), stamp(b))
-    days, total, failed, talks = {}, {}, 0, 0
+        rows = q("select at, outcome, duration, answered, session_id from calls where at>=? and at<?", stamp(a), stamp(b))
+    days, total, failed, talks, by_day = {}, {}, 0, 0, {}
     for r in rows:
         if r["outcome"] == "failed":      # never went through, so not a dial
             failed += 1
             continue
         k = r["outcome"]
         talks += r["duration"] >= CONVERSATION and k != "voicemail"      # whatever result was marked
-        day = days.setdefault(datetime.fromtimestamp(r["at"], tz).date(), {})
+        date = datetime.fromtimestamp(r["at"], tz).date()
+        day = days.setdefault(date, {})
+        by_day.setdefault(date, []).append(dict(r) | {"day": date})
         for box in (day, total):
             box[k] = box.get(k, 0) + 1
             box["dials"] = box.get("dials", 0) + 1
@@ -1022,8 +1052,8 @@ def report():
     if view == "day":            # a day without dials still gets its row, all zeros
         days.setdefault(a, {})
     cols = report_columns(total)
-    table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d]) for d in sorted(days, reverse=True)]
-    return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks,
+    table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d], rates(by_day.get(d, []))) for d in sorted(days, reverse=True)]
+    return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks, rate=rates([c for cs in by_day.values() for c in cs]),
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
 
 
@@ -1789,6 +1819,12 @@ def save_note(kind, i):
     else:
         abort(404)
     return "", 204
+
+
+@app.template_filter("worktime")
+def worktime(sec):
+    h, m = divmod(sec // 60, 60)
+    return (f"{h} hr " if h else "") + f"{m} min"
 
 
 @app.template_filter("talktime")

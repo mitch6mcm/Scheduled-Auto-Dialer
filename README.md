@@ -95,7 +95,7 @@ Under **Lead lists**, click a list name to see its contacts, or its **CSV file**
 Each profile has a notes box for the person and one for every call. During a session, the call screen shows the person's notes and has a box for notes on that call. Notes save by themselves. The downloaded call log includes the call notes. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
 ## Reporting
-The **Reporting** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total.
+The **Reporting** tab shows total dials and each outcome for a day, week (Monday to Sunday), month or all time, with a dated row for every day, including the time of the first and last dial. Days use the dashboard time zone. Calls that never went through are not counted as dials. Every dial has one outcome, so the outcomes always add up to the total. It also shows dials per hour, and the rate and dials per lead for answers, unanswered dials, interested, not interested and every other disposition. An answer is a person picking up, not voicemail. Dials per hour counts from the first dial of each session to the end of its last call, so breaks between sessions are left out.
 
 ## Phone numbers
 Under **Settings**, open **Manage phone numbers**.

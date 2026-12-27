@@ -229,7 +229,7 @@ def test_report_totals():
     dials = lambda x: int(rx.search(r'class="big"><b>([\d,]+)', x)[1])
     x = get(view="day"); assert dials(x) == 3 and "1 more did not go through" in x and "In progress" not in x
     assert dials(get(view="day", back="1")) == 1 and dials(get(view="all")) == 6 and "Total" in get(view="all")
-    x = get(view="all"); assert sum(int(v) for v in rx.findall(r"</span><b>(\d+)</b>", x)) == 6
+    x = get(view="all"); assert sum(int(v) for v in rx.findall(r"</span></td><td><b>(\d+)</b>", x)) == 6
     assert "<b>0</b> total dials" in get(view="day", back="5") and get(view="x", back="-1") and get(view="month", back="999999")
     assert web.get("/report").status_code == 401
 
@@ -310,7 +310,7 @@ def test_first_and_last_dial(monkeypatch):
     get = lambda v: web.get("/report", query_string={"view": v}, **AUTH).text
     x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>11:30 AM</dd>" in x and "8:00 AM" not in x
     add(t(22, 16, 45), "dialing"); x = get("day"); assert "<dd>9:01 AM</dd>" in x and "<dd>4:45 PM</dd>" in x and "11:30 AM" not in x
-    x = get("week"); assert x.count("10:15 AM") == 2 and x.count("9:01 AM") == 1 and x.count("4:45 PM") == 1
+    x = get("week"); assert x.count("10:15 AM") == 4 and x.count("9:01 AM") == 2 and x.count("4:45 PM") == 2
 
 def disp(action="", **k): return web.post("/dispositions" + action, data=k, follow_redirects=True, **AUTH).text
 
@@ -980,9 +980,9 @@ def test_reporting_shows_everything_without_dials(fresh):
     a.q("delete from calls"); heads = lambda x: re.findall("<th>(.*?)</th>", x)
     page = web.get("/", **AUTH).text; assert ">Reporting</a>" in page and "<h1>Reporting</h1>" in page and "Reports" not in page
     empty = {v: web.get("/report", query_string=v, **AUTH).text for v in ("view=day", "view=day&back=3", "view=week", "view=month", "view=all")}
-    for v, x in empty.items(): assert "<b>0</b> total dials" in x and "<h3>Outcomes</h3>" in x and "<h3>By day</h3>" in x and "Voicemail" in x and "<small>0%</small>" in x and "1 minute or more</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
-    assert "<dt>First dial</dt><dd>None yet</dd>" in empty["view=day"] and "<dt>Last dial</dt><dd>None</dd>" in empty["view=day&back=3"] and empty["view=day"].count("<tr>") == 2 and '<tr class="sum">' in empty["view=week"]
-    a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<b>1</b> total dial<" in x and "None yet" not in x and heads(x) == heads(empty["view=day"])
+    for v, x in empty.items(): assert "<b>0</b> total dials" in x and "<h3>Every disposition</h3>" in x and "<h3>Outcomes by day</h3>" in x and "<h3>Rates by day</h3>" in x and "Voicemail" in x and "<td>0%</td>" in x and "1 minute or more</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
+    assert "<dt>First dial</dt><dd>None yet</dd>" in empty["view=day"] and "<dt>Last dial</dt><dd>None</dd>" in empty["view=day&back=3"] and empty["view=day"].count("<tr>") == 15 and '<tr class="sum">' in empty["view=week"]
+    a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<b>1</b> total dial<" in x and "<dt>First dial</dt><dd>None yet" not in x and heads(x) == heads(empty["view=day"])
 
 def test_change_a_past_disposition(fresh):
     upload(); l = a.one("select * from leads where phone='+12125550111'")
@@ -1002,3 +1002,17 @@ def test_change_a_past_disposition(fresh):
 
 def test_changed_disposition_is_kept_when_turned_off(fresh):
     assert a.choices("Old one")[-1] == "Old one" and len(a.choices("voicemail")) == len(set(a.choices("voicemail"))) and "dialing" not in a.choices()
+
+def test_rates(fresh):
+    a.q("delete from calls"); day = datetime.now(ZoneInfo(a.DEFAULT_TZ)).replace(hour=9, minute=0, second=0, microsecond=0).timestamp()
+    def add(out, at, sid=1, ans=0, sec=0): a.q("insert into calls(phone,outcome,at,session_id,answered,duration,ended) values('+12125550111',?,?,?,?,?,1)", out, day + at, sid, ans, sec)
+    show = lambda v="day": {k: d for k, d in re.findall(r"<dt>(.*?)</dt><dd>(.*?)</dd>", web.get("/report?view=" + v, **AUTH).text)}
+    add("no answer", 0); assert show()["Dials per hour"] == "Not yet" and show()["Answer rate"] == "0%" and show()["Dials per answer"] == "None yet"
+    # one hour in a morning session, 3 hours off, half an hour in the afternoon: 1.5 hours of dialing
+    for i in range(10): add("voicemail", 60 * (i + 1), ans=1, sec=20)          # picked up by a machine: not an answer
+    add("interested", 3500, ans=1, sec=100); add("not interested", 7200 + 3600 * 2, 2, 1, 30); add("gatekeeper", 14500, 2, 1, 5); add("bad number", 14600, 2)
+    add("do not call", 14700, 2, 1, 9); add("busy", 16200, 2); add("failed", 30000, 3); add("interested", 14800, 2)      # interested picked later on a call with no answer still counts
+    x = show(); assert x["Dials per hour"] == "12" and x["Answer rate"] == "27.8%" and x["Interested rate"] == "11.1%" and x["Dials per answer"] == "3.6" and x["Dials per interested lead"] == "9" and x["Unanswered rate"] == "72.2%" and x["Dials per unanswered dial"] == "1.4" and x["Not interested rate"] == "5.6%" and x["Dials per not interested lead"] == "18", x
+    assert {k: v for k, v in show("all").items() if k in x and "dial" not in k[-5:]} == {k: v for k, v in x.items() if "dial" not in k[-5:]}
+    t = web.get("/report?view=week", **AUTH).text; assert "1 hr 30 min of dialing" in t and "5 of 18 dials" in t and "9:00 AM" in t and "1:30 PM" in t and "<td>27.8%</td>" in t
+    row = lambda k: re.search(rf"<td>{k}</td>.*?<b>(\d+)</b></td><td>(.*?)</td><td>(.*?)</td>", t).groups(); assert row("Voicemail") == ("10", "55.6%", "1.8") and row("Gatekeeper") == ("1", "5.6%", "18") and row("Call back") == ("0", "0%", "None")
