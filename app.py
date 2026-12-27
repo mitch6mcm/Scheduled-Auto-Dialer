@@ -1936,6 +1936,14 @@ PLEDGE_KEY = E("PLEDGE_API_KEY", "").strip()
 PLEDGE_TEST = E("PLEDGE_SANDBOX", "no").lower() == "yes"        # Pledge's practice system: nothing is charged
 PLEDGE_API = "https://api-staging.pledge.to/v1" if PLEDGE_TEST else "https://api.pledge.to/v1"
 MAX_GOALS, MAX_DOLLARS = 12, 500
+# Well-known US charities to pick from. Picking one searches Pledge for that name, because only Pledge knows its id.
+POPULAR = {"Food and housing": ["Feeding America", "Meals on Wheels America", "Habitat for Humanity", "Salvation Army", "United Way"],
+           "Health": ["St. Jude Children's Research Hospital", "American Cancer Society", "American Heart Association", "Alzheimer's Association"],
+           "Kids": ["Make-A-Wish", "Boys & Girls Clubs of America", "Big Brothers Big Sisters of America", "Save the Children"],
+           "Disasters and emergencies": ["American Red Cross", "Direct Relief", "Doctors Without Borders", "World Central Kitchen"],
+           "Animals and nature": ["ASPCA", "Best Friends Animal Society", "World Wildlife Fund", "The Nature Conservancy"],
+           "Veterans": ["Fisher House Foundation", "Wounded Warrior Project"],
+           "Poverty around the world": ["UNICEF USA", "GiveDirectly", "charity: water"]}
 GOAL_LATE = 600               # seconds: if RingAt was down when a goal was due, and for this long after, the goal does not count
 DAY_NAMES = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
 pay_lock = threading.Lock()
@@ -2122,7 +2130,7 @@ def goal_view(now=None):
 
 def goal_settings():
     rows = q("select * from goals order by at")
-    return dict(rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), daycap=int(get_kv("goal_daycap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
+    return dict(popular=POPULAR, rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), daycap=int(get_kv("goal_daycap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
                 org=get_kv("goal_org"), first=get_kv("goal_first"), last=get_kv("goal_last"), email=get_kv("goal_email"), month=donated(goal_today(time.time()).isoformat()[:7]))
 
 

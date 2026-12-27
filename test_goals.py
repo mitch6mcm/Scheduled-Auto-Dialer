@@ -153,3 +153,9 @@ def test_countdown_to_when_it_can_change(clean):
     for x in (get(), box()): assert "You can make changes in" in x and mark(T(14)) in x
     clean.now[0] = T(14, 1); a.check_goals()
     for x in (get(), box()): assert "Locks again in" in x and mark(T(0, 0, 22)) in x and "You can make changes in" not in x
+
+def test_popular_charities(clean, monkeypatch):
+    for key in ("k", ""):          # the list shows before Pledge is connected too
+        monkeypatch.setattr(a, "PLEDGE_KEY", key); x = web.get("/goals/settings", **AUTH).text
+        assert x.count('data-char="') == sum(map(len, a.POPULAR.values())) and 'data-char="Feeding America"' in x and 'id="charq"' in x
+    assert "Pledge is not connected" in web.get("/goals/charities?q=Feeding America", **AUTH).text and not clean.sent

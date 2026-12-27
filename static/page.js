@@ -414,7 +414,15 @@ async function goalSend(row, what) {      // the Add and Remove buttons: each ro
   if (d.ok && what === 'remove') row.remove();
   goalTotal(); goalSay(d.text);
 }
-const findCharity = () => { $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
+const charityList = () => {       // the popular ones, narrowed down by what is typed
+  const t = $('charq').value.trim().toLowerCase(); let any = false;
+  for (const c of document.querySelectorAll('#charpop .cause')) {
+    const all = [...c.querySelectorAll('button')]; all.forEach(b => { b.hidden = !(b.dataset.char + ' ' + c.querySelector('h4').textContent).toLowerCase().includes(t); });
+    c.hidden = all.every(b => b.hidden); any ||= !c.hidden;
+  }
+  $('charnone').hidden = any; $('charpop').hidden = false; $('charfound').textContent = '';
+};
+const findCharity = () => { if (!$('charq').value.trim()) return charityList(); $('charpop').hidden = true; $('charfound').textContent = 'Searching.'; fill('charfound', '/goals/charities?' + new URLSearchParams({ q: $('charq').value.trim() })); };
 let goalFormTyped = false;
 const goalCheck = () => { goalDirty = goalFormTyped || [...document.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved); };
 async function goalFresh() { goalCheck(); const t = $('goalsay').textContent; await loadGoals(); goalSay(t); }      // the countdown and order follow what was just saved
@@ -424,11 +432,14 @@ onPage('click', async e => {
   if (row && e.target.closest('.goalput')) { if ([...row.querySelectorAll('input')].every(x => x.reportValidity())) { await goalSend(row, 'add'); await goalFresh(); } }
   if (row && e.target.closest('.goaldrop')) { if (row.dataset.at) { await goalSend(row, 'remove'); await goalFresh(); } else { row.remove(); goalCheck(); } }
   if (e.target.id === 'chargo') findCharity();
+  if (e.target.id === 'charq' && $('charpop').hidden) { $('charq').select(); const t = $('charq').value; $('charq').value = ''; charityList(); $('charq').value = t; }      // clicking always shows the whole list
+  const pickOne = e.target.closest('[data-char]'); if (pickOne) { $('charq').value = pickOne.dataset.char; findCharity(); }
   if (e.target.closest('[data-goals]')) setTimeout(() => $('goalbox').scrollIntoView(), 50);
 });
 onPage('input', e => {
   const row = e.target.closest('.goalrow');
   if (row) { const b = row.querySelector('.goalput'); b.disabled = false; b.textContent = row.dataset.at ? 'Update' : 'Add'; goalCheck(); goalSay(row.dataset.at ? 'Not saved yet. Press Update on that row.' : 'Not added yet. Press Add on that row.'); }
+  if (e.target.id === 'charq') charityList();
   if (e.target.closest('#goalform')) { goalFormTyped = true; goalCheck(); }
 });
 onPage('keydown', e => {
