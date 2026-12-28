@@ -932,17 +932,17 @@ def clock(hhmm):
     return datetime.strptime(hhmm, "%H:%M").strftime("%-I:%M %p")
 
 
-def called_you(where):
-    """People who called one of your numbers, with their contact if they are in your leads."""
-    return q(f"select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where {where} order by b.id desc limit 50")
+def missed_calls():
+    """People who called one of your numbers and did not reach you, with their contact if they are in your leads.
+    A call to you starts as missed until it connects, so one that may still be ringing is not listed yet."""
+    return q("select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where b.result='missed' and b.at<? order by b.id desc limit 50", time.time() - 45)
 
 
 def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    # a call to you starts as missed until it connects, so one that may still be ringing is not listed yet
-    return dict(missed=called_you(f"b.result='missed' and b.at<{time.time() - 45}"), reached=called_you("b.result!='missed'"), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
+    return dict(missed=missed_calls(), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
 
 
 @app.get("/health")

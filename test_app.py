@@ -1024,8 +1024,8 @@ def test_rates(fresh):
 def test_inbox(tel):
     page = web.get("/", **AUTH).text; part = lambda v: page[page.index(f'data-view="{v}"'):].split('<div data-view=')[0]
     assert re.findall('data-tab="(.*?)"', page)[:3] == ["campaigns", "inbox", "leads"] and 'id="recent"' in part("inbox") and 'id="recent"' not in part("campaigns") and page.count('id="recent"') == 1
-    box = lambda: web.get("/live", **AUTH).json["missed"]; a.q("delete from callbacks"); assert "No missed calls." in box() and "Other calls" not in box()
+    box = lambda: web.get("/live", **AUTH).json["missed"]; a.q("delete from callbacks"); assert "No missed calls." in box()
     who = dict(From="+12125550111", To="+13055550101"); upload(); tw("/twiml/inbound", **who); assert "No missed calls." in box()        # may still be ringing
     a.q("update callbacks set at=at-60"); i = a.one("select max(id) i from leads where phone='+12125550111'")["i"]; x = box(); assert f'data-contact="{i}"' in x and "(212) 555-0111" in x and "(305) 555-0101" in x
     a.q("insert into callbacks(phone,to_phone,at) values('unknown','+13055550101',5)"); a.q("insert into callbacks(phone,to_phone,result,at) values('+13055550177','+13055550101','connected',5)"); x = box()
-    assert "Number hidden" in x and "Other calls to you" in x and x.index("Number hidden") < x.index("Other calls to you") < x.index("(305) 555-0177") and "Not in your leads" in x
+    assert "Number hidden" in x and "Not in your leads" in x and "(305) 555-0177" not in x       # answered calls are not listed
