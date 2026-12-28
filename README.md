@@ -78,6 +78,8 @@ Spotify limits new apps to 5 people and non-commercial use, so this is not somet
 ### Google Sheet
 Under **Reporting > Google Sheet**, **Connect Google Sheets**, then **Make a new sheet**, makes one sheet in your Google Drive and fills in one row per day at the time you choose. **Choose a sheet** uses one you already have instead: RingAt reads its headings, matches them to its numbers, and you can change any match under **Columns**. It only changes matched columns, leaves formulas alone and adds new days under the last date. RingAt can only open the sheet it made or the one you picked. Keep the headings, because RingAt finds its columns by name.
 
+Each row has dials, first and last dial, 1+ minute talks, dials per hour, the rates (unanswered, answer, conversation, not interested, interested), the dials per each of those in the same order, then every disposition. On a day without dials, the rates stay empty. The rate columns are added once, next to RingAt's other numbers, and past days are filled in. A sheet you pick yourself gets them only when you click **Add columns**.
+
 RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
 
 1. Create a project called RingAt in [Google Cloud](https://console.cloud.google.com/projectcreate).

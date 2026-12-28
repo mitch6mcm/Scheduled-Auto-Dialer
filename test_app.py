@@ -724,7 +724,7 @@ def test_only_new_people_stops_mobile_calls_when_done(fresh, computer):
 
 class FakeGoogle:
     """Just enough of Google Sheets: one file with tabs, dates turned into serial numbers the way Sheets does. A picked file is a second one."""
-    def __init__(self, title="RingAt daily numbers"): self.grid, self.tab, self.dead, self.made, self.size, self.gone, self.more, self.title, self.picked, self.asked = {}, "Daily", False, 0, [1000, 26], False, {}, title, None, []
+    def __init__(self, title="RingAt daily numbers"): self.formats, self.locked = [], False; self.grid, self.tab, self.dead, self.made, self.size, self.gone, self.more, self.title, self.picked, self.asked = {}, "Daily", False, 0, [1000, 26], False, {}, title, None, []
     def cell(self, a1):
         import re as rx; m = rx.fullmatch(r"([A-Z]+)(\d+)", a1); c = 0
         for ch in m[1]: c = c * 26 + ord(ch) - 64
@@ -762,7 +762,15 @@ class FakeGoogle:
             return {}
         if url.endswith(":batchUpdate"):
             for x in k["json"]["requests"]:
-                if "appendDimension" in x: self.size[x["appendDimension"]["dimension"] == "COLUMNS"] += x["appendDimension"]["length"]
+                if "repeatCell" in x: self.formats.append(x["repeatCell"]["range"]["startColumnIndex"] + 1); assert self.formats[-1] <= self.size[1]
+                elif "updateCells" in x:
+                    z = x["updateCells"]["start"]; name = [self.tab, *self.more][z["sheetId"] - 7]; g = self.grid if name == self.tab else self.more[name]
+                    for i, v in enumerate(x["updateCells"]["rows"][0]["values"]): assert z["columnIndex"] + i < self.size[1]; g[z["rowIndex"] + 1, z["columnIndex"] + 1 + i] = v["userEnteredValue"]["stringValue"]
+                elif "insertDimension" in x and x["insertDimension"]["range"]["dimension"] == "COLUMNS":
+                    if self.locked: e = a.SheetError("Google said: That range is protected."); e.status = 400; raise e
+                    z = x["insertDimension"]["range"]; n = z["endIndex"] - z["startIndex"]; self.size[1] += n; name = [self.tab, *self.more][z["sheetId"] - 7]; assert z["startIndex"] < self.size[1] - n
+                    g = self.grid if name == self.tab else self.more[name]; moved = {(r, c + n if c > z["startIndex"] else c): v for (r, c), v in g.items()}; g.clear(); g.update(moved)
+                elif "appendDimension" in x: self.size[x["appendDimension"]["dimension"] == "COLUMNS"] += x["appendDimension"]["length"]
                 elif "insertDimension" in x:
                     z = x["insertDimension"]["range"]; n = z["endIndex"] - z["startIndex"]; self.size[0] += n; names = [self.tab, *self.more]; name = names[z["sheetId"] - 7]
                     g = self.grid if name == self.tab else self.more[name]; moved = {(r + n if r > z["startIndex"] else r, c): v for (r, c), v in g.items()}; g.clear(); g.update(moved)
@@ -802,6 +810,60 @@ def test_sheet_can_be_rearranged(gs):
     assert len(t) == 1 and h == order + ["Booked demo"] and r["My notes"] == "good day" and r["Dials"] == 2 and r["Booked demo"] == 1 and r["Voicemail"] == 1
     gs.grid[1, 3] = "When"; assert "cannot find the date column" in post("/google/send")
 def Date_(y, m, d): from datetime import date; return (date(y, m, d) - date(1899, 12, 30)).days
+
+RATES = ["Dials per hour", "Unanswered rate", "Answer rate", "Conversation rate", "Not interested rate", "Interested rate", "Dials per unanswered dial", "Dials per answered dial", "Dials per conversation", "Dials per not interested lead", "Dials per interested lead"]
+def before_rates(g, *more):
+    """The sheet as it was before the rate columns existed: they are gone, and RingAt starts with the new version."""
+    h, t = g.table(); keep = [x for x in h if x not in RATES]; g.grid = {}
+    for c, x in enumerate(keep, 1):
+        g.grid[1, c] = x
+        for r, d in enumerate(t, 2): g.grid[r, c] = t[d][x]
+    for k in ("gs_ours", "gs_done", "gs_add", "gs_note", "gs_fill"): a.q("delete from kv where k=?", k)
+    a.set_kv("gs_seen", a.json.dumps(a.json.loads(a.get_kv("gs_seen")) | {"heads": keep})); a.init_db(); return keep
+
+def test_sheet_has_the_rates_in_order(gs):
+    for m in range(5): dial("2026-12-22", f"09:0{m}")
+    dial("2026-12-22", "09:10", "no answer"); dial("2026-12-22", "09:20", "not interested", 20); dial("2026-12-22", "09:28", "interested", 120); connect(); h, t = gs.table(); r = t["2026-12-22"]
+    assert h[:5] == ["Date", "Dials", "First dial", "Last dial", "Talked 1+ minutes"] and h[5:16] == RATES and h.index("No answer") < h.index("Not interested") < h.index("Interested") == len(h) - 1
+    assert [r[x] for x in RATES] == [16, "75%", "25%", "12.5%", "12.5%", "12.5%", 1.3, 4, 8, 8, 8] and gs.formats == list(range(6, 17)) and gs.size[1] >= len(h)
+    gs.now[:] = ["2026-12-23", "20:00"]; a.daily_sheet(); r = gs.table()[1]["2026-12-23"]; assert r["Dials"] == 0 and {r[x] for x in RATES} == {""} and not a.sheet_due()      # no dials: empty, not 0%
+
+def test_sheet_in_use_gets_the_rates_once(gs):
+    dial("2026-12-20", "09:00", "interested", 90); dial("2026-12-20", "09:10"); dial("2026-12-22", "09:00"); connect(); keep = before_rates(gs); n = len(keep)
+    gs.grid[1, n + 1] = "My notes"; gs.grid[2, n + 1] = "good day"; gs.grid[2, 2] = 99                         # your own column, and a number you corrected by hand
+    assert "11 new columns next to" in web.get("/google/status", **AUTH).text
+    gs.now[1] = "20:00"; assert a.sheet_due(); a.daily_sheet(); h, t = gs.table(); r = t["2026-12-20"]
+    assert h == keep[:5] + RATES + keep[5:] + ["My notes"] and r["My notes"] == "good day" and r["Dials"] == 99 and r["Interested rate"] == "50%" and r["Dials per interested lead"] == 2 and r["Voicemail"] == 1 and t["2026-12-22"]["Answer rate"] == "0%"
+    assert a.get_kv("gs_last") == "2026-12-22" and not a.get_kv("gs_error") and "does not have" not in web.get("/google/status", **AUTH).text
+    post("/google/send"); assert gs.table()[0] == h                               # not twice
+    c = h.index("Dials per hour") + 1; gs.grid = {(r_, c_ - (c_ > c)): v for (r_, c_), v in gs.grid.items() if c_ != c}; dial("2026-12-22", "10:00", "interested", 90)      # you delete one: it stays gone
+    post("/google/send"); g, t = gs.table(); assert "Dials per hour" not in g and t["2026-12-22"]["Interested rate"] == "50%" and "does not have Dials per hour" in web.get("/google/status", **AUTH).text
+    assert "are in your sheet" in post("/google/rates") and gs.table()[0].count("Dials per hour") == 1 and len(gs.table()[0]) == len(h)
+
+def test_picked_sheet_rates(gs):
+    dial("2026-12-22", "09:00", "interested", 90); dial("2026-12-22", "09:10")
+    pick(gs, ["Date", "Dials", "Interested", "Interested rate", "Mood"], [Date_(2026, 12, 21), 8, 2, "=C2/B2", "ok"], [Date_(2026, 12, 22), "", "", "mine", ""]); post("/google/send")
+    assert lines(gs.picked)[2] == [Date_(2026, 12, 22), 2, 1, "mine", ""] and len(lines(gs.picked)[0]) == 5 and "Add 10 columns" in web.get("/google/status", **AUTH).text        # nothing added without asking
+    assert "are in your sheet" in post("/google/rates"); g = lines(gs.picked); assert g[0] == ["Date", "Dials", "Interested"] + [x for x in RATES if x != "Interested rate"] + ["Interested rate", "Mood"]
+    assert g[1][-2:] == ["=C2/B2", "ok"] and g[2][-2] == "mine" and g[2][5] == "50%" and g[1][3] == ""                                      # your own rate column is still yours
+
+def test_picked_sheet_already_in_use_gets_the_rates(gs):
+    dial("2026-12-21", "09:00"); dial("2026-12-22", "09:00"); pick(gs, ["Date", "Dials", "Mood"], [Date_(2026, 12, 21), 1, "ok"]); post("/google/send"); a.q("delete from kv where k in ('gs_add','gs_done','gs_ours')"); a.init_db()
+    gs.now[1] = "20:00"; a.daily_sheet(); g = lines(gs.picked); assert g[0] == ["Date", "Dials"] + RATES + ["Mood"] and g[1][-1] == "ok" and g[1][3] == "100%" and g[2][3] == "100%"
+
+def test_rates_that_can_not_be_added_do_not_stop_the_daily_numbers(gs):
+    dial("2026-12-22", "09:00"); connect(); before_rates(gs); gs.locked = True; dial("2026-12-22", "10:00"); gs.now[1] = "20:00"; a.daily_sheet()
+    assert gs.table()[1]["2026-12-22"]["Dials"] == 2 and not a.sheet_due() and not a.get_kv("gs_error") and "range is protected" in web.get("/google/status", **AUTH).text
+    gs.locked = False; assert "are in your sheet" in post("/google/rates") and gs.table()[1]["2026-12-22"]["Unanswered rate"] == "100%" and "protected" not in web.get("/google/status", **AUTH).text
+
+def test_rates_survive_a_lost_answer(gs, monkeypatch):
+    dial("2026-12-22", "09:00"); connect(); before_rates(gs); lost = [1]
+    def flaky(method, url, *x, **k):
+        out = gs(method, url, *x, **k)
+        if lost and "insertDimension" in str(k): lost.pop(); raise a.SheetError("Google did not answer. RingAt will try again.")
+        return out
+    monkeypatch.setattr(a, "google", flaky); assert "did not answer" in post("/google/send"); assert "up to date" in post("/google/send"); h, t = gs.table()
+    assert h[5:16] == RATES and h.count("Answer rate") == 1 and t["2026-12-22"]["Unanswered rate"] == "100%"
 
 def test_sheet_problems(gs):
     dial("2026-12-22", "09:00"); connect(); gs.size = [2, 8]; gs.now[:] = ["2026-12-23", "21:00"]; a.set_kv("gs_last", "2026-12-22"); assert "up to date" in post("/google/send") and gs.size[0] > 2                      # sheet was full

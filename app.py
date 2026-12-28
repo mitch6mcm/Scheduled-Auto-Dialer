@@ -154,6 +154,7 @@ def init_db():
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
     con.execute("update calls set outcome='conversation' where outcome='answered' and duration>=?", (CONVERSATION,))   # earlier calls
+    con.execute("insert or ignore into kv values('gs_add', coalesce((select v from kv where k='gs_sheet'), ''))")      # a sheet already in use gets the rate columns; one picked later only if you ask
     con.execute("update goal_days set pay='unsure', error='RingAt restarted while this was being sent.' where pay='sending'")
     con.commit()
     con.close()
@@ -1007,6 +1008,10 @@ def period(view, back_by, today):
 PERSON = ("interested", "not interested", "call back", "conversation", "answered")
 NOBODY = ("voicemail", "no answer", "busy", "you skipped", "dialing")
 REPORT_ORDER = ["no answer", "voicemail", "busy", "you skipped", "dialing", "answered", "conversation", "call back", "", "do not call", "not interested", "interested"]      # "" is your own
+def report_order(total):
+    return sorted(report_columns(total), key=lambda c: REPORT_ORDER.index(c[0] if c[0] in REPORT_ORDER else ""))
+
+
 MIN_PACE = 300            # seconds of dialing before dials per hour means anything
 
 
@@ -1064,7 +1069,7 @@ def report():
             box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
     if view == "day":            # a day without dials still gets its row, all zeros
         days.setdefault(a, {})
-    cols = sorted(report_columns(total), key=lambda c: REPORT_ORDER.index(c[0] if c[0] in REPORT_ORDER else ""))
+    cols = report_order(total)
     table = [(f"{d:%a, %b} {d.day}" + (f", {d.year}" if view == "all" else ""), days[d], rates(by_day.get(d, []))) for d in sorted(days, reverse=True)]
     return render_template("report.html", view=view, back=back_by, title=title, cols=cols, days=table, total=total, failed=failed, talks=talks, rate=rates([c for cs in by_day.values() for c in cs]),
                            dials=total.get("dials", 0), top=max([total.get(k, 0) for k, _ in cols] + [1]))
@@ -1105,21 +1110,80 @@ def google_token():
                   refresh_token=get_kv("gs_refresh"), grant_type="refresh_token"))["access_token"]
 
 
+RATE_FIELDS = [("Dials per hour", "r:pace")] + [(f"{a} rate", f"r:rate{i}") for i, (a, _, _) in enumerate(rates([])["main"])] + [(f"Dials per {b}", f"r:per{i}") for i, (_, b, _) in enumerate(rates([])["main"])]
+
+
 def day_numbers(days):
     """[(heading, name)], {day: numbers} for the sheet. Same counting as Reporting."""
-    tz, out, total = ZoneInfo(DEFAULT_TZ), {d: {"dials": 0, "talks": 0} for d in days}, {}
+    tz, out, total, calls = ZoneInfo(DEFAULT_TZ), {d: {"dials": 0, "talks": 0} for d in days}, {}, {}
     stamp = lambda d: datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
-    for r in q("select at, outcome, duration from calls where outcome!='failed' and at>=? and at<?", stamp(min(days)), stamp(max(days) + timedelta(days=1))):
-        box = out.get(datetime.fromtimestamp(r["at"], tz).date())
+    for r in q("select at, outcome, duration, answered, session_id from calls where outcome!='failed' and at>=? and at<?", stamp(min(days)), stamp(max(days) + timedelta(days=1))):
+        day = datetime.fromtimestamp(r["at"], tz).date()
+        box = out.get(day)
         if box is None:
             continue
+        calls.setdefault(day, []).append(dict(r) | {"day": day})
         box["dials"] += 1
         box["talks"] += r["duration"] >= CONVERSATION and r["outcome"] != "voicemail"
         box["o:" + r["outcome"]] = box.get("o:" + r["outcome"], 0) + 1
         total[r["outcome"]] = 1
         box["first"], box["last"] = min(box.get("first", r["at"]), r["at"]), max(box.get("last", 0), r["at"])
+    for day, cs in calls.items():               # a day without dials has no rates: those cells stay empty, so averages in the sheet stay right
+        r, num = rates(cs), lambda v: None if v is None else float(v)
+        out[day] |= {"r:pace": num(r["pace"])} | {f"r:rate{i}": x["rate"] for i, (_, _, x) in enumerate(r["main"])} | {f"r:per{i}": num(x["per"]) for i, (_, _, x) in enumerate(r["main"])}
     heads = [("Dials", "dials"), ("First dial", "first"), ("Last dial", "last"), ("Talked 1+ minutes", "talks")]
-    return heads + [(name, "o:" + k) for k, name in report_columns(total) if k != "dialing"], out
+    return heads + RATE_FIELDS + [(name, "o:" + k) for k, name in report_order(total) if k != "dialing"], out
+
+
+def rate_heads(sid):
+    """{heading: number} of the rate columns RingAt itself added to this sheet. A rate column of yours with the same name is never filled in."""
+    ours = json.loads(get_kv("gs_ours") or "{}").get(sid or "", [])
+    return {h.lower(): k for h, k in RATE_FIELDS if h in ours}
+
+
+def set_rate_heads(sid, names):
+    set_kv("gs_ours", json.dumps(json.loads(get_kv("gs_ours") or "{}") | {sid: sorted(set(names))}))
+
+
+def rate_formats(gid, row, first, names):
+    kind = lambda h: {"type": "PERCENT", "pattern": "0.0%"} if h.endswith(" rate") else {"type": "NUMBER", "pattern": "0.0"}
+    return [{"repeatCell": {"range": {"sheetId": gid, "startRowIndex": row + 1, "startColumnIndex": first + i, "endColumnIndex": first + i + 1},
+                            "cell": {"userEnteredFormat": {"numberFormat": kind(h)}}, "fields": "userEnteredFormat.numberFormat"}} for i, h in enumerate(names)]
+
+
+def rates_wanted(sid, picked):
+    return sid not in json.loads(get_kv("gs_done") or "[]") and (not picked or get_kv("gs_add") == sid)
+
+
+def rates_done(sid):
+    set_kv("gs_done", json.dumps(sorted(set(json.loads(get_kv("gs_done") or "[]")) | {sid})))
+
+
+def add_rate_columns(sid, token, tab, row, head, cols, picked):
+    """Put the rate columns in, once, as one block next to RingAt's numbers. Whatever is to the right moves over. Returns the headings now."""
+    names, before = [h for h, _ in RATE_FIELDS if h.lower() not in [x.lower() for x in head]], list(rate_heads(sid))
+    if names and cols:
+        core = [c for c, k in cols.items() if k in ("dials", "first", "last", "talks")]
+        at, width = max(cols if picked else core or cols) + 1, tab.get("gridProperties", {}).get("columnCount", 26)
+        make = ({"appendDimension": {"sheetId": tab["sheetId"], "dimension": "COLUMNS", "length": len(names)}} if at >= width else
+                {"insertDimension": {"range": {"sheetId": tab["sheetId"], "dimension": "COLUMNS", "startIndex": at, "endIndex": at + len(names)}, "inheritFromBefore": True}})
+        title = {"updateCells": {"start": {"sheetId": tab["sheetId"], "rowIndex": row, "columnIndex": at}, "rows": [{"values": [{"userEnteredValue": {"stringValue": h}} for h in names]}], "fields": "userEnteredValue"}}
+        mine = [h for h, _ in RATE_FIELDS if h.lower() in before]
+        set_rate_heads(sid, mine + names)       # first, so that an answer that gets lost can not leave columns nobody fills in
+        try:
+            google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": [make, title] + rate_formats(tab["sheetId"], row, at, names)})      # all of it or nothing
+        except SheetError as e:
+            if getattr(e, "status", 0) not in (400, 403):
+                raise                           # try again later
+            set_rate_heads(sid, mine); rates_done(sid)
+            set_kv("gs_note", f"The rate columns could not be added. {e}")      # the daily numbers go on as before
+            return head
+        head = head[:at] + names + head[at:] if at <= len(head) else head + [""] * (at - len(head)) + names
+        tab["gridProperties"] = tab.get("gridProperties", {}) | {"columnCount": width + len(names)}
+    rates_done(sid); set_kv("gs_note", ""); set_kv("gs_fill", sid)
+    return head
+
+
 
 
 def letters(n):
@@ -1146,12 +1210,13 @@ def plain(h):
     return h[:-1] if len(h) > 3 and h.endswith("s") else h
 
 
-def match_columns(head, fields, picked):
+def match_columns(head, fields, picked, sid=None):
     """{column number: name of the number}. Your own choices first, then by heading. The first column with a heading wins."""
     saved, out = json.loads(get_kv("gs_map") or "{}"), {}
-    known = {}
+    known, ours = {}, rate_heads(sid or get_kv("gs_sheet"))
     for h, key in fields:                       # RingAt's own names; on a sheet you picked, a common heading like Conversations means any 1+ minute talk
-        known.setdefault(plain(h), key)
+        if not key.startswith("r:"):
+            known.setdefault(plain(h), key)
     for key, names in ALIASES.items():
         for n in names:
             if picked or plain(n) not in known:
@@ -1159,7 +1224,7 @@ def match_columns(head, fields, picked):
     has_date = any(plain(h) == "date" for h in head)
     for i, h in enumerate(head):
         mine = saved.get(str(h).strip().lower())
-        key = mine if mine is not None else "" if re.search(r"[%/]|rate", str(h).lower()) else known.get(plain(h), "")
+        key = mine if mine is not None else ours[str(h).strip().lower()] if str(h).strip().lower() in ours else "" if re.search(r"[%/]|rate", str(h).lower()) else known.get(plain(h), "")
         if mine is None and (key in out.values() or key in saved.values() or key == "date" and has_date and plain(h) != "date"):
             key = ""
         if key and str(h).strip():
@@ -1257,9 +1322,18 @@ def write_days(days):
     if blank:
         row, head = 0, ["Date"]
         data.append({"range": f"{name}A1", "values": [["Date"]]})
-    cols = match_columns(head, fields, picked)
+    cols, formats = match_columns(head, fields, picked), []
+    if not blank and rates_wanted(sid, picked):
+        head = add_rate_columns(sid, token, tab, row, head, cols, picked)
+        cols = match_columns(head, fields, picked)
     if blank or not picked:                     # RingAt's own sheet gets every number; a sheet you picked keeps the columns you gave it
+        if blank:
+            set_rate_heads(sid, [h for h, _ in RATE_FIELDS]); rates_done(sid)
         for h, key in fields:
+            if key.startswith("r:") and not blank:
+                continue                        # added once, above. If you delete one, it stays gone
+            if key.startswith("r:"):
+                formats += rate_formats(gid, row, len(head), [h])
             if key not in cols.values() and h.lower() not in [x.lower() for x in head]:
                 cols[len(head)] = key
                 data.append({"range": f"{name}{letters(len(head))}{row + 1}", "values": [[h]]})
@@ -1300,6 +1374,14 @@ def write_days(days):
             if str(v).startswith("=")} if old else set()
     for i, d in enumerate(new):
         rows[d] = end + 1 + i
+
+    def put(at, cells):
+        run = []
+        for c in sorted(cells) + [None]:        # neighbouring cells go in one piece; your other columns are never touched
+            if run and (c is None or c != run[-1] + 1):
+                data.append({"range": f"{name}{letters(run[0])}{at}", "values": [[cells[x] for x in run]]})
+                run = []
+            run.append(c)
     for d in days:
         n, at, cells = numbers[d], rows[d], {}
         for c, key in cols.items():
@@ -1308,17 +1390,19 @@ def write_days(days):
                     cells[c] = d.isoformat()
             elif (at, c) not in keep:           # a formula of yours stays
                 v = n.get(key)
-                cells[c] = (timeofday(v) if v else "") if key in ("first", "last") else v or 0
-        run = []
-        for c in sorted(cells) + [None]:        # neighbouring cells go in one piece; your other columns are never touched
-            if run and (c is None or c != run[-1] + 1):
-                data.append({"range": f"{name}{letters(run[0])}{at}", "values": [[cells[x] for x in run]]})
-                run = []
-            run.append(c)
-    if before:
-        google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": before})
+                cells[c] = (timeofday(v) if v else "") if key in ("first", "last") else ("" if v is None else v) if key.startswith("r:") else v or 0
+        put(at, cells)
+    if get_kv("gs_fill") == sid:                # the rate columns are new: fill in the days that were already there, and only those columns
+        past = [d for d in rows if d not in days and d <= today]
+        for d, n in (day_numbers(past)[1] if past else {}).items():
+            if n["dials"]:
+                put(rows[d], {c: "" if n.get(k) is None else n[k] for c, k in cols.items() if k.startswith("r:")})
+    if before + formats:
+        google("POST", f"{SHEETS}/{sid}:batchUpdate", token, json={"requests": before + formats})
     if data:
         google("POST", f"{SHEETS}/{sid}/values:batchUpdate", token, json={"valueInputOption": "USER_ENTERED", "data": data})
+    if get_kv("gs_fill") == sid:
+        set_kv("gs_fill", "")
 
 
 def look_at(sid, token, tab_id=None):
@@ -1335,7 +1419,7 @@ def look_at(sid, token, tab_id=None):
     _, t, row, head = best
     set_kv("gs_tab", str(t["sheetId"]))
     remember(info, t, row, head)
-    return [head[c] for c in match_columns(head, fields, True)]
+    return [head[c] for c in match_columns(head, fields, True, sid)]
 
 
 def sheet_time():
@@ -1398,7 +1482,7 @@ def google_status():
     fields += [(label(k[2:]), k) for k in dict.fromkeys(cols.values()) if k.startswith("o:") and k not in [f[1] for f in fields]]
     return render_template("gsheet.html", sheet=bool(get_kv("gs_sheet")), picked=picked, seen=seen, fields=fields, columns=[(h, cols.get(i, "")) for i, h in enumerate(seen.get("heads", [])) if h],
                            has_date="date" in cols.values(), ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=bool(get_kv("gs_refresh")), url=get_kv("gs_url"), at=f"{h:02}:{m:02}",
-                           error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0))
+                           no_rates=[h for h, _ in RATE_FIELDS if h.lower() not in [x.lower() for x in seen.get("heads", [])]] if seen.get("heads") else [], coming=rates_wanted(get_kv("gs_sheet"), picked), note=get_kv("gs_note"), error=get_kv("gs_error"), ok=float(get_kv("gs_ok") or 0))
 
 
 @app.get("/google/connect")
@@ -1506,6 +1590,13 @@ def google_action(action):
         return back("Saved. Click Send now to fill in today, or leave it for the daily update.")
     if action == "send":
         return back(update_sheet() or "The sheet is up to date.")
+    if action == "rates":
+        sid = get_kv("gs_sheet")
+        if not sid:
+            return back("Choose a sheet first.")
+        with sheet_lock:
+            set_kv("gs_add", sid); set_kv("gs_done", json.dumps([x for x in json.loads(get_kv("gs_done") or "[]") if x != sid]))
+        return back(update_sheet() or get_kv("gs_note") or "The rate columns are in your sheet.")
     if action == "time":
         try:
             set_kv("gs_time", datetime.strptime(request.form.get("at", ""), "%H:%M").strftime("%H:%M"))
