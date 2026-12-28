@@ -2544,9 +2544,9 @@ def forward_to():
 
 
 def computer_free():
-    """Is RingAt open with audio connected, and not dialing or already on a call?"""
-    now = time.time()
-    return ON_COMPUTER and now - rings_seen < 90 and now - callback_busy > 90 and not live_session()
+    """Can the page take another call? It says so itself: one more is fine during a session or a call, which goes on hold if you answer."""
+    s = live_session()
+    return ON_COMPUTER and time.time() - rings_seen < 90 and (not s or (s["status"] == "active" and s["via"] == "computer"))
 
 
 @app.get("/callbacks/<int:i>")
@@ -2558,6 +2558,28 @@ def callback_card(i):
     l = one("select * from leads where phone=? order by id desc limit 1", b["phone"])
     past = q("select outcome, at, duration from calls where phone=? and outcome!='failed' order by id desc limit 3", b["phone"])
     return render_template("caller.html", b=b, l=l, past=past, about=contact_note(b["phone"]))
+
+
+@app.post("/callbacks/<int:i>/answer")
+def callback_answer(i):
+    """You are answering during a session: no new leads until that call ends. A lead who has not picked up yet would get silence, so stop ringing them."""
+    with lock:
+        s = live_session()
+        if not s:
+            return {"resume": False}
+        q("update sessions set paused=1 where id=?", s["id"])
+    for _ in range(8):
+        c = one("select * from calls where session_id=? order by id desc limit 1", s["id"])
+        if not c or c["ended"] or c["answered"]:
+            break
+        if c["sid"]:
+            try:
+                hang_up_lead(c["id"])
+            except Exception:
+                log.exception("could not stop ringing the lead")
+            break
+        time.sleep(.25)               # Twilio has not said which call it is yet
+    return {"resume": not s["paused"]}
 
 
 @app.post("/callbacks/<int:i>/decline")
@@ -3094,8 +3116,8 @@ def headset_state():
     global headset_seen, rings_seen, callback_busy
     if request.args.get("ready") == "1":
         headset_seen = time.time()
-    if request.args.get("rings") == "1":
-        rings_seen = time.time()
+    if request.args.get("rings"):
+        rings_seen = time.time() if request.args["rings"] == "1" else 0.0
     if request.args.get("busy"):
         callback_busy = time.time() if request.args["busy"] == "1" else 0.0
     s = live_session()

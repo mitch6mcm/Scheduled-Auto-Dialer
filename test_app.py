@@ -1049,10 +1049,10 @@ def test_decline_does_not_ring_the_phone(rings):
     x = tw("/twiml/inbound/done?pc=1", DialCallStatus="busy", **WHO); assert "Sorry we missed you" in x and CELL not in x and "phone=1" not in x and result() == "declined"
     a.q("update callbacks set at=at-60"); assert "(212) 555-0111" in web.get("/live", **AUTH).json["missed"]
 
-def test_an_old_page_or_a_session_never_gets_the_call(rings):
+def test_an_old_page_or_a_full_one_never_gets_the_call(rings):
     go_ = lambda: tw("/twiml/inbound?go=1", **WHO); tw("/twiml/inbound", **WHO)
     state(ready=1); assert "dialer" not in go_() and CELL in go_()                  # a page from before this feature would answer by itself
-    state(ready=1, rings=1); assert "dialer" in go_(); begin(); assert "dialer" not in go_() and CELL in go_()
+    state(ready=1, rings=1); assert "dialer" in go_(); state(ready=1, rings=0); assert "dialer" not in go_()      # two calls already: your phone rings
 
 def test_session_waits_for_a_callback_to_end(rings):
     state(ready=1, busy=1); n = rings.calls.create.call_count if hasattr(rings.calls.create, "call_count") else 0; assert a.start_session(upload()) == ""
@@ -1064,3 +1064,14 @@ def test_who_is_calling(rings):
     a.q("insert into calls(phone,outcome,at) values('+12125550111','interested',5)"); tw("/twiml/inbound", **WHO); i = a.one("select max(id) i from callbacks")["i"]
     x = web.get(f"/callbacks/{i}", **AUTH).text; assert "Ann &lt;b&gt;Lee" in x and "Lee Roofing" in x and "Wants a quote" in x and "Interested" in x and f"/notes/callback/{i}" in x and "(305) 555-0101" in x
     tw("/twiml/inbound", From="anonymous", To="+13055550101"); assert "Number hidden" in web.get(f"/callbacks/{i + 1}", **AUTH).text and web.get("/callbacks/999", **AUTH).status_code == 404 and web.get(f"/callbacks/{i}").status_code == 401
+
+def test_rings_during_a_session_and_pauses_it(rings, monkeypatch):
+    monkeypatch.setattr(a.time, "sleep", lambda n: None); s = begin(); nxt(s); c = last()["id"]; state(ready=1, rings=1); tw("/twiml/inbound", **WHO); assert "dialer" in tw("/twiml/inbound?go=1", **WHO)
+    i = a.one("select max(id) i from callbacks")["i"]; ans = lambda: web.post(f"/callbacks/{i}/answer", **AUTH).json; rings.calls.reset_mock()
+    tw(f"/hook/lead?c={c}", CallSid="LEAD1", CallStatus="initiated"); assert ans() == {"resume": True} and a.live_session()["paused"]; rings.calls.assert_called_with("LEAD1")      # still ringing: stopped
+    after(s, DialCallStatus="canceled"); assert "<Pause" in nxt(s) and last()["id"] == c                                                             # nobody new is dialed
+    assert ans() == {"resume": False}; web.post("/session/resume", **AUTH); nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="LEAD2", CallStatus="in-progress"); rings.calls.reset_mock()
+    assert ans() == {"resume": True} and last()["ended"] == 0; rings.calls.assert_not_called()                                                     # on the line: on hold, not hung up
+    a.q("update sessions set via='phone'"); assert "dialer" not in tw("/twiml/inbound?go=1", **WHO)
+
+def test_answer_without_a_session(rings): assert web.post("/callbacks/1/answer", **AUTH).json == {"resume": False}

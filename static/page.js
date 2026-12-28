@@ -1,6 +1,6 @@
 // Everything is on one page, so moving between sections never drops the call.
 const $ = i => document.getElementById(i), onPage = (type, f) => [$('dash'), $('newcamp')].forEach(x => x.addEventListener(type, f)), hasHeadset = !!$('audio');
-let device, guest = null, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
+let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
@@ -13,7 +13,7 @@ function screen() {
   if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
-$('home').addEventListener('click', e => { if (call || guest) { e.preventDefault(); location.hash = 'campaigns'; } });
+$('home').addEventListener('click', e => { if (call || guests.length) { e.preventDefault(); location.hash = 'campaigns'; } });
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
   screen(); scrollTo(0, 0);
@@ -106,7 +106,7 @@ async function useDevices() {
   try {
     const m = $('mic').value;
     if (m !== 'default') await device.audio.setInputDevice(m);
-    else if (device.audio.inputDevice) await (call || guest ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
+    else if (device.audio.inputDevice) await (call || guests.length ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
   } catch (e) { console.error(e); problems.push('microphone'); }
   try { if (canPickSpeaker) await device.audio.speakerDevices.set($('spk').value); } catch (e) { console.error(e); problems.push('speaker'); }
   if (problems.length) $('amsg').textContent = 'Could not switch the ' + problems.join(' and ') + '. Pick a different one.';
@@ -124,7 +124,7 @@ async function beep() {   // a short two-note chime, made here so nothing has to
 }
 async function testMic() {   // stays in this browser: nothing is uploaded or saved
   const say = t => $('mmsg').textContent = t;
-  if (call || guest) return say('You are on a call. Test the microphone when it ends.');
+  if (call || guests.length) return say('You are on a call. Test the microphone when it ends.');
   $('mtest').disabled = true;
   let stream, ctx, timer;
   try {
@@ -160,7 +160,7 @@ async function gateReady() {
 }
 function normalSound() {
   clearInterval(quietCheck); quietFor = 0;
-  for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = true;
+  for (const t of call?.getRemoteStream?.()?.getAudioTracks() || []) t.enabled = !call.heldTrack;
   if (gate) { gate.player.pause(); gate.player.srcObject = null; gate.source.disconnect(); gate.node.disconnect(); gate.copies.forEach(t => t.stop()); gate.timers.forEach(clearTimeout); gate = null; }
 }
 async function toSpeaker() {     // a place to play sound, on the speaker you chose
@@ -210,7 +210,7 @@ function ringSignal(m) {
   if (typeof m === 'string') try { m = JSON.parse(m); } catch (e) { return; }
   if (m?.loud) { heardUpTo = Math.max(heardUpTo, m.loud); if (quietFor && quietFor <= m.loud) m.answered ? pickedUp(m) : normalSound(); }
   if (m?.calm && gate?.id === m.calm && gate.up) gate.timers.push(setTimeout(() => gate?.id === m.calm && gate.calm?.(), 250));      // the sound itself stops a moment after Spotify says so
-  if (m?.quiet > heardUpTo) hush(m);           // a late 'quiet' can not touch a call that was already answered
+  if (m?.quiet > heardUpTo && !call?.heldTrack) hush(m);           // a late 'quiet' can not touch a call that was already answered
 }
 document.addEventListener('click', async e => {
   if (e.target.id !== 'dingtest') return;
@@ -229,7 +229,7 @@ async function connect() {
     m.getTracks().forEach(t => t.stop());
     await waitForClick();
     if (!device) {
-      device = new Twilio.Device(await token(), { closeProtection: true, tokenRefreshMs: 60000 });
+      device = new Twilio.Device(await token(), { closeProtection: true, allowIncomingWhileBusy: true, tokenRefreshMs: 60000 });
       device.audio.incoming(false);
       device.on('registered', () => { ready = true; connecting = false; $('go').hidden = true; $('off').hidden = false; if (call) show(true, 'On a session'); else idle(); });
       device.on('unregistered', () => { ready = false; if (!wanted) return; if (!call) idle(); else banner(); });
@@ -238,6 +238,7 @@ async function connect() {
       device.on('incoming', c => {
         const back = c.customParameters?.get('callback');
         if (back) return someoneCalling(c, back);      // a person calling you: never answered by itself
+        if (call || guests.length) return c.ignore();       // the server starts sessions only when you are free
         call = c; normalSound(); c.on('messageReceived', m => ringSignal(m.content));
         c.on('accept', () => { show(true, 'On a session'); $('newcamp').close(); location.hash = 'campaigns'; });      // the popup would cover the call buttons
         for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); } });
@@ -255,45 +256,90 @@ async function connect() {
 // ----- someone calls one of your numbers back -----
 const pageTitle = document.title;
 let stopRing = () => {};
-async function ringTone() {      // on the speaker you chose, until you answer
+async function ringTone(soft) {      // on the speaker you chose, until you answer. soft: one quiet beep, because you are talking to someone
   let on = true, timer, out; stopRing = () => { on = false; clearTimeout(timer); out?.player.pause(); stopRing = () => {}; };
   try {
     await gateReady(); if (!on) return; out = await toSpeaker(); if (!on) return out.player.pause();
     const again = () => {
       const t = gateContext.currentTime;
-      for (const at of [0, .5]) for (const f of [440, 554]) {
+      for (const at of soft ? [0] : [0, .5]) for (const f of [440, 554]) {
         const o = gateContext.createOscillator(), v = gateContext.createGain(); o.frequency.value = f;
-        v.gain.setValueAtTime(0, t + at); v.gain.linearRampToValueAtTime(.12, t + at + .02); v.gain.setValueAtTime(.12, t + at + .32); v.gain.linearRampToValueAtTime(0, t + at + .4);
+        v.gain.setValueAtTime(0, t + at); v.gain.linearRampToValueAtTime(soft ? .03 : .12, t + at + .02); v.gain.setValueAtTime(soft ? .03 : .12, t + at + .32); v.gain.linearRampToValueAtTime(0, t + at + .4);
         o.connect(v).connect(out.to); o.start(t + at); o.stop(t + at + .42);
       }
-      timer = setTimeout(again, 2500);
+      timer = setTimeout(again, soft ? 4000 : 2500);
     };
     again();
   } catch (e) { console.error(e); }
 }
+// Two calls at most: the one you are on, and one more. Answering the second puts the first on hold, and it comes back when the second ends.
+let guests = [];               // people who called you: { c, id, talking, held, box }
+const ringingNow = () => guests.some(g => !g.talking);
+const roomForMore = () => ready && !ringingNow() && guests.length + (call ? 1 : 0) < 2;
+let quietTrack;
+async function hold(c, on) {   // they hear silence and you do not hear them. Not by muting: the calls can share one microphone
+  const line = c._mediaHandler?.version?.pc?.getSenders?.().find(s => s.track || c.heldTrack); if (!line) throw Error('no line');
+  if (on && !c.heldTrack) {
+    if (!quietTrack) { await gateReady(); quietTrack = gateContext.createMediaStreamDestination().stream.getAudioTracks()[0]; }
+    const mic = line.track; await line.replaceTrack(quietTrack); c.heldTrack = mic; mic.enabled = true;      // you may have muted this call, but not the next one
+    if (c === call) normalSound();
+  } else if (!on && c.heldTrack) {
+    const mic = c.heldTrack; mic.enabled = !(c.wasMuted || false); await line.replaceTrack(mic); c.heldTrack = null;
+  }
+  for (const t of c.getRemoteStream()?.getAudioTracks() || []) t.enabled = !on;
+}
 function someoneCalling(c, id) {
-  const box = $('caller'); if (guest || call) return c.ignore();
-  guest = c; let since = 0, clock;
-  const say = t => { $('rstate').textContent = t; };
-  const over = () => {
-    if (guest !== c) return;
-    guest = null; stopRing(); clearInterval(clock); document.title = pageTitle; [...waiting.keys()].filter(n => box.contains(n)).forEach(sendNote);
-    box.close(); idle(); fetch('/headset/state?ready=1&busy=done').catch(() => {}); refreshLive();
+  if (ringingNow() || !roomForMore() || (!call && !guests.length && lastState.trim())) return c.ignore();       // the last one: another window is on the session
+  const box = $('callertpl').content.firstElementChild.cloneNode(true), $$ = q => box.querySelector(q), g = { c, id, box, talking: false }; let since = 0, clock, first = null, resume = false;
+  const busy = call || guests.length; guests.push(g);
+  const say = t => { $$('.rstate').textContent = t; }, hint = t => { $$('.rhint').textContent = t; $$('.rhint').hidden = !t; };
+  const time = () => { const s = Math.floor((Date.now() - since) / 1000); say(g.held ? 'On hold. They hear silence' : `On the call ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); box.classList.toggle('held', !!g.held); };
+  const title = () => { const r = guests.find(x => !x.talking); document.title = r ? r.box.querySelector('h2').textContent + ' is calling' : guests.length ? 'On a call: RingAt' : pageTitle; };
+  const over = async () => {
+    if (!guests.includes(g)) return;
+    guests = guests.filter(x => x !== g); if (!g.talking) stopRing(); clearInterval(clock); [...waiting.keys()].filter(n => box.contains(n)).forEach(sendNote);
+    box.close(); box.remove(); title(); refreshLive();
+    if (!guests.length) fetch('/headset/state?ready=1&busy=done').catch(() => {});
+    if (first) await back();
+    if (!call) guests.length ? show(true, 'On a call') : idle();
   };
-  box.className = ''; $('rwho').innerHTML = '<h2>Someone is calling</h2>'; $('ranswer').disabled = $('rdecline').disabled = false; $('rmute').setAttribute('aria-pressed', 'false'); $('rmute').textContent = 'Mute';
-  say('Calling you back'); document.title = 'Calling: RingAt'; box.showModal(); $('ranswer').focus(); ringTone(); refreshState();
-  fetch('/callbacks/' + id).then(r => r.ok ? r.text() : '').then(h => { if (h && guest === c) { $('rwho').innerHTML = h; if (!since) document.title = $('rname').textContent + ' is calling'; } }).catch(() => {});
-  $('ranswer').onclick = () => { $('ranswer').disabled = true; stopRing(); say('Connecting'); c.accept(); };
-  $('rdecline').onclick = async () => { $('rdecline').disabled = true; stopRing(); try { await fetch(`/callbacks/${id}/decline`, { method: 'POST' }); } catch (e) {} c.reject(); over(); };
-  $('rhang').onclick = () => { c.disconnect(); over(); };
-  $('rmute').onclick = () => { c.mute(!c.isMuted()); const m = c.isMuted(); $('rmute').setAttribute('aria-pressed', m); $('rmute').textContent = m ? 'Muted. Click to unmute' : 'Mute'; };
-  c.on('accept', () => {          // moves to the corner, so you can use the rest of RingAt while you talk
-    since = Date.now(); stopRing(); show(true, 'On a call'); document.title = 'On a call: RingAt'; box.close(); box.className = 'talk'; box.show();
-    const tell = () => { const s = Math.floor((Date.now() - since) / 1000); say(`On the call ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); }; tell(); clock = setInterval(tell, 1000);
+  const back = async () => {   // take the first call off hold, if they are still there
+    const f = first; first = null; const other = guests.find(x => x.c === f); if (other) other.held = false;
+    if (f === call || other) try { await hold(f, false); } catch (e) { console.error(e); toast('Could not take the first call off hold.'); }
+    if (resume) { resume = false; try { await fetch('/session/resume', { method: 'POST' }); } catch (e) { toast('Dialing is still paused. Press Resume when you are ready.'); } lastState = ''; refreshState(); }
+  };
+  const corner = () => { const at = document.activeElement; box.classList.add('corner'); $('callers').append(box); box.show(); if (at && at !== document.body && at.isConnected) at.focus({ preventScroll: true }); };      // what you are typing keeps the cursor
+  if (busy) { $$('.ranswer').textContent = 'Hold and answer'; hint(call ? 'If you answer, the lead you are on goes on hold and dialing pauses. They hear silence, so tell them first. Dialing goes on when this call ends.' : 'If you answer, the call you are on goes on hold. They hear silence, so tell them first.'); }
+  say('Calling you back'); box.addEventListener('cancel', e => e.preventDefault());         // Escape does not hide a ringing call
+  if (busy) corner(); else { document.body.append(box); box.showModal(); $$('.ranswer').focus(); }
+  title(); ringTone(busy); refreshState();
+  fetch('/callbacks/' + id).then(r => r.ok ? r.text() : '').then(h => { if (h && guests.includes(g)) { $$('.rwho').innerHTML = h; title(); } }).catch(() => {});
+  $$('.ranswer').onclick = async () => {
+    $$('.ranswer').disabled = $$('.rdecline').disabled = true; stopRing(); say('Connecting');
+    const now = call || guests.find(x => x.talking)?.c;
+    if (now) {
+      try {
+        if (now === call) { const r = await fetch(`/callbacks/${id}/answer`, { method: 'POST', signal: AbortSignal.timeout(6000) }); if (!r.ok) throw Error(); resume = (await r.json()).resume; }
+        if (now === call || guests.some(x => x.c === now)) {      // still there after asking
+          if (now !== call) now.wasMuted = now.isMuted();
+          await hold(now, true); first = now; const other = guests.find(x => x.c === now); if (other) other.held = true;
+        }
+      } catch (e) {
+        console.error(e); if (!guests.includes(g)) return; if (now === call && resume) fetch('/session/resume', { method: 'POST' }).catch(() => {});
+        resume = false; say('Calling you back'); hint('Could not put your current call on hold, so nothing changed. Try again, or let it ring your phone.'); $$('.ranswer').disabled = $$('.rdecline').disabled = false; return;
+      }
+      if (!guests.includes(g)) return back();       // they gave up meanwhile
+    }
+    c.accept();
+  };
+  $$('.rdecline').onclick = async () => { $$('.ranswer').disabled = $$('.rdecline').disabled = true; stopRing(); try { await fetch(`/callbacks/${id}/decline`, { method: 'POST' }); } catch (e) {} c.reject(); over(); };
+  $$('.rhang').onclick = () => { c.disconnect(); over(); };
+  $$('.rmute').onclick = () => { c.mute(!c.isMuted()); const m = c.isMuted(); $$('.rmute').setAttribute('aria-pressed', m); $$('.rmute').textContent = m ? 'Muted. Click to unmute' : 'Mute'; };
+  c.on('accept', () => {        // in the corner, so you can use the rest of RingAt while you talk
+    g.talking = true; since = Date.now(); stopRing(); if (!call) show(true, 'On a call'); hint(first === call && call ? 'Your session is on hold. It goes on when you hang up here.' : ''); box.close(); box.classList.add('talk'); corner(); title(); time(); clock = setInterval(time, 1000);
   });
   for (const e of ['disconnect', 'cancel', 'reject', 'error']) c.on(e, over);
 }
-$('caller')?.addEventListener('cancel', e => e.preventDefault());        // Escape does not hide a ringing call
 
 // ----- notes: saved by themselves a moment after typing stops -----
 const plain = h => h.replace(/<textarea[\s\S]*?<\/textarea>/g, '');
@@ -318,7 +364,7 @@ addEventListener('pagehide', () => [...waiting.keys()].forEach(sendNote));
 
 async function refreshState() {
   try {
-    const r = current(await fetch(`/headset/state?ready=${ready ? 1 : 0}&rings=${ready && !call && !guest ? 1 : 0}` + (guest ? '&busy=1' : '')));
+    const r = current(await fetch(`/headset/state?ready=${ready ? 1 : 0}` + (call || guests.length || !lastState.trim() ? `&rings=${roomForMore() ? 1 : 0}` : '') + (guests.length ? '&busy=1' : '')));
     if (r.ok) { const h = await r.text(); if (plain(h) !== lastState) {
       // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
       const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;
@@ -344,6 +390,7 @@ if (hasHeadset) {
   setInterval(() => { if (ready || !document.querySelector('[data-view=campaigns]').hidden) refreshState(); }, 1000);
   $('state').addEventListener('click', async e => {
     const b = e.target.closest('[data-post]'); if (!b) return;
+    if (b.dataset.post === '/session/resume' && call?.heldTrack) return toast('Finish the other call first. Dialing goes on by itself after it.');
     b.disabled = true;
     try { await fetch(b.dataset.post, { method: 'POST', body: new URLSearchParams(b.dataset.result ? { result: b.dataset.result } : {}) }); } catch (x) {}
     b.disabled = false; lastState = ''; refreshState();
