@@ -59,6 +59,8 @@ app.secret_key = E("SECRET_KEY") or os.urandom(24)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 client = Client(SID, TOKEN) if SID and TOKEN else None
 lock = threading.RLock()
+rings_seen = 0.0               # last time a page that can ring for callbacks said it was free. Older pages never say so: they would answer by themselves
+callback_busy = 0.0            # last time the page said it is ringing for, or talking to, someone who called back
 headset_seen = 0.0            # last time the page said its audio was connected
 
 NY, CH, DE, LA = "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"
@@ -373,6 +375,8 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
 
 def ring_me(sid):
     s, phone = one("select * from sessions where id=?", sid), backup_phone()
+    if ON_COMPUTER and time.time() - callback_busy < 90:      # the browser takes one call at a time, and that person comes first
+        return q("update sessions set status='retrying', next_try=?, message=? where id=?", time.time() + 5, "You are on a call with someone who called back. Dialing starts when it ends.", sid)
     if phone and s["tries"] and time.time() > s["start_at"] and (reached_limit(s) or not leads_left(s)):
         return end_session(sid, "done", "No leads left that can be called right now.")
     via = "computer" if ON_COMPUTER else "phone"
@@ -935,7 +939,7 @@ def clock(hhmm):
 def missed_calls():
     """People who called one of your numbers and did not reach you, with their contact if they are in your leads.
     A call to you starts as missed until it connects, so one that may still be ringing is not listed yet."""
-    return q("select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where b.result='missed' and b.at<? order by b.id desc limit 50", time.time() - 45)
+    return q("select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where b.result in ('missed','declined') and b.at<? order by b.id desc limit 50", time.time() - 45)
 
 
 def live_data():
@@ -2425,7 +2429,7 @@ def number_stats():
 def numbers_page():
     error = sync_numbers() if client else "Finish setting up Twilio first."
     pools = [dict(p) | {"phones": {r["phone"] for r in q("select phone from pool_numbers where pool_id=?", p["id"])}} for p in q("select * from pools order by name")]
-    return render_template("numbers.html", error=error, numbers=number_stats(), pools=pools, default_pool=default_pool(), forward=forward_to(), main=FROM)
+    return render_template("numbers.html", error=error, numbers=number_stats(), pools=pools, default_pool=default_pool(), forward=forward_to(), main=FROM, computer=ON_COMPUTER)
 
 
 @app.get("/numbers/areas")
@@ -2539,6 +2543,29 @@ def forward_to():
     return a["phone"] if a["ok"] else MY_PHONE
 
 
+def computer_free():
+    """Is RingAt open with audio connected, and not dialing or already on a call?"""
+    now = time.time()
+    return ON_COMPUTER and now - rings_seen < 90 and now - callback_busy > 90 and not live_session()
+
+
+@app.get("/callbacks/<int:i>")
+def callback_card(i):
+    """Who is calling, for the window that rings."""
+    b = one("select * from callbacks where id=?", i)
+    if not b:
+        abort(404)
+    l = one("select * from leads where phone=? order by id desc limit 1", b["phone"])
+    past = q("select outcome, at, duration from calls where phone=? and outcome!='failed' order by id desc limit 3", b["phone"])
+    return render_template("caller.html", b=b, l=l, past=past, about=contact_note(b["phone"]))
+
+
+@app.post("/callbacks/<int:i>/decline")
+def callback_decline(i):
+    q("update callbacks set result='declined' where id=? and result='missed'", i)
+    return "", 204
+
+
 @app.post("/twiml/inbound")
 @twilio_only
 def inbound():
@@ -2549,13 +2576,20 @@ def inbound():
             block(phone)
             q("update callbacks set result='asked not to be called' where id=(select max(id) from callbacks where phone=?)", phone)
         return bye("You will not get any more calls from us. Goodbye.")
-    target = forward_to()
+    target, last_ = forward_to(), one("select max(id) i from callbacks where phone=?", phone or "unknown")["i"]
     if not request.args.get("go"):
         q("insert into callbacks(phone,to_phone,at) values(?,?,?)", phone or "unknown", to, time.time())
         g = Gather(num_digits=1, timeout=2, action="/twiml/inbound?go=1", finish_on_key="")
         g.say("Thanks for calling back. Please hold, or press 9 to stop getting calls from us.")
         r.append(g)
         r.redirect("/twiml/inbound?go=1")
+        return twiml(r)
+    if last_ and not request.args.get("phone") and computer_free():      # RingAt on the computer first, then the phone
+        d = Dial(timeout=20, action="/twiml/inbound/done?pc=1")
+        c = d.client()
+        c.identity(ME)
+        c.parameter(name="callback", value=str(last_))
+        r.append(d)
         return twiml(r)
     if target and phone != target:
         d = Dial(timeout=20, action="/twiml/inbound/done")
@@ -2568,10 +2602,18 @@ def inbound():
 @app.post("/twiml/inbound/done")
 @twilio_only
 def inbound_done():
+    global callback_busy
+    who = norm_phone(request.form.get("From")) or "unknown"
+    if request.args.get("pc"):
+        callback_busy = 0.0
     if request.form.get("DialCallStatus") in ("completed", "answered"):
         q("update callbacks set result='connected' where id=(select max(id) from callbacks where phone=?)", norm_phone(request.form.get("From")) or "unknown")
         return bye()
     r = VoiceResponse()
+    was = one("select result from callbacks where phone=? order by id desc limit 1", who)
+    if request.args.get("pc") and not (was and was["result"] == "declined"):      # nobody at the computer: try the phone
+        r.redirect("/twiml/inbound?go=1&phone=1")
+        return twiml(r)
     g = Gather(num_digits=1, timeout=4, action="/twiml/inbound", finish_on_key="")
     g.say("Sorry we missed you. To stop getting calls from us, press 9. Otherwise, you can hang up.")
     r.append(g)
@@ -3049,9 +3091,13 @@ def headset_token():
 
 @app.get("/headset/state")
 def headset_state():
-    global headset_seen
+    global headset_seen, rings_seen, callback_busy
     if request.args.get("ready") == "1":
         headset_seen = time.time()
+    if request.args.get("rings") == "1":
+        rings_seen = time.time()
+    if request.args.get("busy"):
+        callback_busy = time.time() if request.args["busy"] == "1" else 0.0
     s = live_session()
     c = one("""select c.*, d.name, d.company, d.state from calls c left join leads d on d.id=c.lead_id
                where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None

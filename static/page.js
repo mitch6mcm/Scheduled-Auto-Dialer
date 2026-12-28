@@ -1,6 +1,6 @@
 // Everything is on one page, so moving between sections never drops the call.
 const $ = i => document.getElementById(i), onPage = (type, f) => [$('dash'), $('newcamp')].forEach(x => x.addEventListener(type, f)), hasHeadset = !!$('audio');
-let device, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
+let device, guest = null, ready = false, wanted = false, connecting = false, call = null, lock = null, lastState = '', needClick = false;
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
@@ -13,7 +13,7 @@ function screen() {
   if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
-$('home').addEventListener('click', e => { if (call) { e.preventDefault(); location.hash = 'campaigns'; } });
+$('home').addEventListener('click', e => { if (call || guest) { e.preventDefault(); location.hash = 'campaigns'; } });
 addEventListener('hashchange', () => {
   document.querySelectorAll('.note').forEach(n => n.remove()); $('oops').hidden = true;   // old messages do not follow you
   screen(); scrollTo(0, 0);
@@ -106,7 +106,7 @@ async function useDevices() {
   try {
     const m = $('mic').value;
     if (m !== 'default') await device.audio.setInputDevice(m);
-    else if (device.audio.inputDevice) await (call ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
+    else if (device.audio.inputDevice) await (call || guest ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
   } catch (e) { console.error(e); problems.push('microphone'); }
   try { if (canPickSpeaker) await device.audio.speakerDevices.set($('spk').value); } catch (e) { console.error(e); problems.push('speaker'); }
   if (problems.length) $('amsg').textContent = 'Could not switch the ' + problems.join(' and ') + '. Pick a different one.';
@@ -124,7 +124,7 @@ async function beep() {   // a short two-note chime, made here so nothing has to
 }
 async function testMic() {   // stays in this browser: nothing is uploaded or saved
   const say = t => $('mmsg').textContent = t;
-  if (call) return say('You are on a session. Test the microphone when it ends.');
+  if (call || guest) return say('You are on a call. Test the microphone when it ends.');
   $('mtest').disabled = true;
   let stream, ctx, timer;
   try {
@@ -236,6 +236,8 @@ async function connect() {
       device.on('tokenWillExpire', async () => { try { device.updateToken(await token()); } catch (e) {} });
       device.on('error', e => { console.error(e); if (!ready) show(false, 'Connection problem', e.message); });
       device.on('incoming', c => {
+        const back = c.customParameters?.get('callback');
+        if (back) return someoneCalling(c, back);      // a person calling you: never answered by itself
         call = c; normalSound(); c.on('messageReceived', m => ringSignal(m.content));
         c.on('accept', () => { show(true, 'On a session'); $('newcamp').close(); location.hash = 'campaigns'; });      // the popup would cover the call buttons
         for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); } });
@@ -250,6 +252,49 @@ async function connect() {
       : e.name === 'NotFoundError' ? 'No microphone found. Plug one in and try again.' : e.message);
   }
 }
+// ----- someone calls one of your numbers back -----
+const pageTitle = document.title;
+let stopRing = () => {};
+async function ringTone() {      // on the speaker you chose, until you answer
+  let on = true, timer, out; stopRing = () => { on = false; clearTimeout(timer); out?.player.pause(); stopRing = () => {}; };
+  try {
+    await gateReady(); if (!on) return; out = await toSpeaker(); if (!on) return out.player.pause();
+    const again = () => {
+      const t = gateContext.currentTime;
+      for (const at of [0, .5]) for (const f of [440, 554]) {
+        const o = gateContext.createOscillator(), v = gateContext.createGain(); o.frequency.value = f;
+        v.gain.setValueAtTime(0, t + at); v.gain.linearRampToValueAtTime(.12, t + at + .02); v.gain.setValueAtTime(.12, t + at + .32); v.gain.linearRampToValueAtTime(0, t + at + .4);
+        o.connect(v).connect(out.to); o.start(t + at); o.stop(t + at + .42);
+      }
+      timer = setTimeout(again, 2500);
+    };
+    again();
+  } catch (e) { console.error(e); }
+}
+function someoneCalling(c, id) {
+  const box = $('caller'); if (guest || call) return c.ignore();
+  guest = c; let since = 0, clock;
+  const say = t => { $('rstate').textContent = t; };
+  const over = () => {
+    if (guest !== c) return;
+    guest = null; stopRing(); clearInterval(clock); document.title = pageTitle; [...waiting.keys()].filter(n => box.contains(n)).forEach(sendNote);
+    box.close(); idle(); fetch('/headset/state?ready=1&busy=done').catch(() => {}); refreshLive();
+  };
+  box.className = ''; $('rwho').innerHTML = '<h2>Someone is calling</h2>'; $('ranswer').disabled = $('rdecline').disabled = false; $('rmute').setAttribute('aria-pressed', 'false'); $('rmute').textContent = 'Mute';
+  say('Calling you back'); document.title = 'Calling: RingAt'; box.showModal(); $('ranswer').focus(); ringTone(); refreshState();
+  fetch('/callbacks/' + id).then(r => r.ok ? r.text() : '').then(h => { if (h && guest === c) { $('rwho').innerHTML = h; if (!since) document.title = $('rname').textContent + ' is calling'; } }).catch(() => {});
+  $('ranswer').onclick = () => { $('ranswer').disabled = true; stopRing(); say('Connecting'); c.accept(); };
+  $('rdecline').onclick = async () => { $('rdecline').disabled = true; stopRing(); try { await fetch(`/callbacks/${id}/decline`, { method: 'POST' }); } catch (e) {} c.reject(); over(); };
+  $('rhang').onclick = () => { c.disconnect(); over(); };
+  $('rmute').onclick = () => { c.mute(!c.isMuted()); const m = c.isMuted(); $('rmute').setAttribute('aria-pressed', m); $('rmute').textContent = m ? 'Muted. Click to unmute' : 'Mute'; };
+  c.on('accept', () => {          // moves to the corner, so you can use the rest of RingAt while you talk
+    since = Date.now(); stopRing(); show(true, 'On a call'); document.title = 'On a call: RingAt'; box.close(); box.className = 'talk'; box.show();
+    const tell = () => { const s = Math.floor((Date.now() - since) / 1000); say(`On the call ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`); }; tell(); clock = setInterval(tell, 1000);
+  });
+  for (const e of ['disconnect', 'cancel', 'reject', 'error']) c.on(e, over);
+}
+$('caller')?.addEventListener('cancel', e => e.preventDefault());        // Escape does not hide a ringing call
+
 // ----- notes: saved by themselves a moment after typing stops -----
 const plain = h => h.replace(/<textarea[\s\S]*?<\/textarea>/g, '');
 const waiting = new Map();
@@ -273,7 +318,7 @@ addEventListener('pagehide', () => [...waiting.keys()].forEach(sendNote));
 
 async function refreshState() {
   try {
-    const r = current(await fetch('/headset/state?ready=' + (ready ? 1 : 0)));
+    const r = current(await fetch(`/headset/state?ready=${ready ? 1 : 0}&rings=${ready && !call && !guest ? 1 : 0}` + (guest ? '&busy=1' : '')));
     if (r.ok) { const h = await r.text(); if (plain(h) !== lastState) {
       // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
       const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;

@@ -1,0 +1,7 @@
+<h2 id="rname">{{ (l.name or l.company or (b.phone|tel)) if l else ('Number hidden' if b.phone == 'unknown' else b.phone|tel) }}</h2>
+{% if l and l.company and l.name %}<p class="firm">{{ l.company }}</p>{% endif %}
+<p>{% if l %}{{ b.phone|tel }}{% if l.state %}, {{ l.state }}{% endif %}{% else %}Not in your leads{% endif %}. They called {{ b.to_phone|tel }}.</p>
+{% if about %}<p class="about">{{ about }}</p>{% endif %}
+{% if past %}<p><b>Your last calls:</b> {% for c in past %}{{ c.outcome|label }}, {{ c.at|when }}{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+{% if l %}<p><button type="button" class="link file" data-contact="{{ l.id }}">See their profile</button></p>{% endif %}
+<div class="talking"><label for="rnote">Notes on this call</label><textarea id="rnote" rows="3" maxlength="5000" data-note="/notes/callback/{{ b.id }}">{{ b.note or '' }}</textarea><p class="saved" role="status">Saves by itself.</p></div>
