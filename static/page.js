@@ -100,13 +100,20 @@ async function unlockDevices() {   // ask for the microphone if the browser is s
   (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop());
   await fillDevices();
 }
+// The microphone is only open during a call, so the browser does not show its red recording circle on the tab all day.
+let micNow = '';              // the choice the current call was started with
+const withMic = () => (micNow = $('mic').value, { rtcConstraints: { audio: $('mic').value === 'default' ? true : { deviceId: { ideal: $('mic').value } } } });
+async function closeMic() {
+  if (!call && !guests.length && device?.audio.inputDevice) await device.audio.unsetInputDevice();
+}
+const callOver = () => setTimeout(() => closeMic().catch(console.error), 500);      // a moment later: the voice library first has to let go of the call
 async function useDevices() {
   if (!device) return;
   const problems = [];
   try {
     const m = $('mic').value;
-    if (m !== 'default') await device.audio.setInputDevice(m);
-    else if (device.audio.inputDevice) await (call || guests.length ? device.audio.setInputDevice('default') : device.audio.unsetInputDevice());
+    if (!call && !guests.some(g => g.talking)) await closeMic();
+    else if (m !== micNow) { await device.audio.setInputDevice(m); micNow = m; }      // switch the call you are on
   } catch (e) { console.error(e); problems.push('microphone'); }
   try { if (canPickSpeaker) await device.audio.speakerDevices.set($('spk').value); } catch (e) { console.error(e); problems.push('speaker'); }
   if (problems.length) $('amsg').textContent = 'Could not switch the ' + problems.join(' and ') + '. Pick a different one.';
@@ -241,8 +248,8 @@ async function connect() {
         if (call || guests.length) return c.ignore();       // the server starts sessions only when you are free
         call = c; normalSound(); c.on('messageReceived', m => ringSignal(m.content));
         c.on('accept', () => { show(true, 'On a session'); $('newcamp').close(); location.hash = 'campaigns'; });      // the popup would cover the call buttons
-        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); } });
-        c.accept();
+        for (const e of ['disconnect', 'cancel', 'error']) c.on(e, () => { if (call === c) { normalSound(); call = null; idle(); callOver(); } });
+        c.accept(withMic());
       });
     }
     await fillDevices(); await useDevices();
@@ -300,6 +307,7 @@ function someoneCalling(c, id) {
     guests = guests.filter(x => x !== g); if (!g.talking) stopRing(); clearInterval(clock); [...waiting.keys()].filter(n => box.contains(n)).forEach(sendNote);
     box.close(); box.remove(); title(); refreshLive();
     if (!guests.length) fetch('/headset/state?ready=1&busy=done').catch(() => {});
+    callOver();
     if (first) await back();
     if (!call) guests.length ? show(true, 'On a call') : idle();
   };
@@ -330,7 +338,7 @@ function someoneCalling(c, id) {
       }
       if (!guests.includes(g)) return back();       // they gave up meanwhile
     }
-    c.accept();
+    c.accept(withMic());
   };
   $$('.rdecline').onclick = async () => { $$('.ranswer').disabled = $$('.rdecline').disabled = true; stopRing(); try { await fetch(`/callbacks/${id}/decline`, { method: 'POST' }); } catch (e) {} c.reject(); over(); };
   $$('.rhang').onclick = () => { c.disconnect(); over(); };
