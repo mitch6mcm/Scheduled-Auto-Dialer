@@ -932,11 +932,17 @@ def clock(hhmm):
     return datetime.strptime(hhmm, "%H:%M").strftime("%-I:%M %p")
 
 
+def called_you(where):
+    """People who called one of your numbers, with their contact if they are in your leads."""
+    return q(f"select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where {where} order by b.id desc limit 50")
+
+
 def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
+    # a call to you starts as missed until it connects, so one that may still be ringing is not listed yet
+    return dict(missed=called_you(f"b.result='missed' and b.at<{time.time() - 45}"), reached=called_you("b.result!='missed'"), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
 
 
 @app.get("/health")
@@ -1846,7 +1852,7 @@ def history(i):
 @app.get("/live")
 def live():
     d = live_data()
-    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
+    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "missed": render_template("missed.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
 
 
 @app.post("/settings")
@@ -2419,8 +2425,7 @@ def number_stats():
 def numbers_page():
     error = sync_numbers() if client else "Finish setting up Twilio first."
     pools = [dict(p) | {"phones": {r["phone"] for r in q("select phone from pool_numbers where pool_id=?", p["id"])}} for p in q("select * from pools order by name")]
-    return render_template("numbers.html", error=error, numbers=number_stats(), pools=pools, default_pool=default_pool(), forward=forward_to(), main=FROM,
-        callbacks=q("select b.*, (select name from leads where phone=b.phone limit 1) name from callbacks b order by b.id desc limit 15"))
+    return render_template("numbers.html", error=error, numbers=number_stats(), pools=pools, default_pool=default_pool(), forward=forward_to(), main=FROM)
 
 
 @app.get("/numbers/areas")

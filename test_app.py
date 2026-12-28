@@ -545,7 +545,7 @@ def test_callbacks(tel, computer):
     tw("/twiml/inbound?go=1", Digits="9", **who); assert a.one("select 1 from dnc where phone='+12125550111'")
     assert "<Dial" not in tw("/twiml/inbound?go=1", From=CELL, To="+13055550101")                   # you calling yourself: no loop
     assert web.post("/twiml/inbound", data=who).status_code == 403
-    x = web.get("/numbers", **AUTH).text; assert "Recent callbacks" in x and "(305) 555-0101" in x and 'aria-checked="true"' in x
+    x = web.get("/numbers", **AUTH).text; assert "Recent callbacks" not in x and "(305) 555-0101" in x and 'aria-checked="true"' in x
 
 def test_registrations(tel):
     get = lambda: web.get("/numbers/registrations", **AUTH).text
@@ -1020,3 +1020,12 @@ def test_rates(fresh):
     assert re.findall(r"<th>([^<]*?) rate</th>", t) == kinds and x["Conversation rate"] == "5.6%" and x["Dials per conversation"] == "18"      # the interested call of 100 seconds
     names = re.findall(r'<tr><td>([^<]*)</td><td class="wide">', t); assert names[:2] == ["No answer", "Voicemail"] and names[-2:] == ["Not interested", "Interested"] and "Gatekeeper" in names[4:-2]
     row = lambda k: re.search(rf"<td>{k}</td>.*?<b>(\d+)</b></td><td>(.*?)</td><td>(.*?)</td>", t).groups(); assert row("Voicemail") == ("10", "55.6%", "1.8") and row("Gatekeeper") == ("1", "5.6%", "18") and row("Call back") == ("0", "0%", "None")
+
+def test_inbox(tel):
+    page = web.get("/", **AUTH).text; part = lambda v: page[page.index(f'data-view="{v}"'):].split('<div data-view=')[0]
+    assert re.findall('data-tab="(.*?)"', page)[:3] == ["campaigns", "inbox", "leads"] and 'id="recent"' in part("inbox") and 'id="recent"' not in part("campaigns") and page.count('id="recent"') == 1
+    box = lambda: web.get("/live", **AUTH).json["missed"]; a.q("delete from callbacks"); assert "No missed calls." in box() and "Other calls" not in box()
+    who = dict(From="+12125550111", To="+13055550101"); upload(); tw("/twiml/inbound", **who); assert "No missed calls." in box()        # may still be ringing
+    a.q("update callbacks set at=at-60"); i = a.one("select max(id) i from leads where phone='+12125550111'")["i"]; x = box(); assert f'data-contact="{i}"' in x and "(212) 555-0111" in x and "(305) 555-0101" in x
+    a.q("insert into callbacks(phone,to_phone,at) values('unknown','+13055550101',5)"); a.q("insert into callbacks(phone,to_phone,result,at) values('+13055550177','+13055550101','connected',5)"); x = box()
+    assert "Number hidden" in x and "Other calls to you" in x and x.index("Number hidden") < x.index("Other calls to you") < x.index("(305) 555-0177") and "Not in your leads" in x

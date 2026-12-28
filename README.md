@@ -63,7 +63,7 @@ Choose one on the **Settings** tab, under Dispositions, before a session starts.
 ## Dispositions
 On the **Settings** tab, turn results on or off and add up to 12 of your own. Do not call always stays on. Deleting one keeps it on past calls and in Reporting. Your own get the free phone keys in order, so more than nine in total means some are only on the computer.
 
-In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. You can change the disposition of a past call later, in the contact's profile, their History, or Recent calls. Reporting also shows how many calls lasted a minute or more, whatever they were marked.
+In Autopilot, calls are marked by themselves as No answer, Busy, Voicemail, Answered (under 1 minute) or Conversation (1 minute or more). A result you pick is kept instead. You can change the disposition of a past call later, in the contact's profile, their History, or Recent calls in the **Inbox**. Reporting also shows how many calls lasted a minute or more, whatever they were marked.
 
 ### Music
 Under **Settings > Music**, **Connect Spotify** pauses your music when a lead picks up and starts it again when the call ends. It needs Spotify Premium. The owner of RingAt registers it once:
@@ -102,7 +102,7 @@ Under **Settings**, open **Manage phone numbers**.
 
 - **Buy and release** US numbers on your Twilio account.
 - **Pools** spread calls evenly: each call uses the number that dialed least in the last 24 hours. With area matching on, a number with the lead's area code is used first, then one from the same state, then any. Pick a default pool, or one for each campaign.
-- **Callbacks** connects people who call a number back to the phone confirmed under **Mobile**, and lets them press 9 to stop getting calls. Turn it on for every number you call from: US rules expect the number you show to be one people can call back.
+- **Callbacks** (the calls you miss are in the **Inbox**) connects people who call a number back to the phone confirmed under **Mobile**, and lets them press 9 to stop getting calls. Turn it on for every number you call from: US rules expect the number you show to be one people can call back.
 - **Registrations** sends SHAKEN/STIR, Voice Integrity and CNAM (caller ID name) to Twilio. It shows Twilio's own status for each one (Draft, Pending Review, In Review, Twilio Approved or Twilio Rejected), when it was submitted, and how long reviews usually take. The Voice Integrity form asks for a little at a time, with a check of your answers at the end. It registers every number you own when you submit it, and numbers you buy later get an **Add this number** button. It has everything Twilio asks for: business information, address, EIN or DUNS number, representative and your calls. New or changed business information is reviewed by Twilio first, and RingAt then submits Voice Integrity by itself. RingAt does not keep the EIN. Only two things are on Twilio's site: starting your very first Business Profile, once, and Branded Calling.
 - Reminder calls to your own mobile always come from the main number, `TWILIO_NUMBER`.
 

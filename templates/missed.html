@@ -1,0 +1,5 @@
+{% macro table(rows, end) %}<div class="scroll"><table><tr><th>Time</th><th>Name</th><th>Phone</th><th>Number they called</th>{% if end %}<th>What happened</th>{% endif %}</tr>
+{% for b in rows %}<tr><td>{{ b.at|when }}</td><td>{% if b.lead_id %}<button type="button" class="link file" data-contact="{{ b.lead_id }}">{{ b.name or 'No name' }}</button>{% else %}Not in your leads{% endif %}</td><td>{{ 'Number hidden' if b.phone == 'unknown' else b.phone|tel }}</td><td>{{ b.to_phone|tel }}</td>{% if end %}<td>{{ b.result|label }}</td>{% endif %}</tr>{% endfor %}</table></div>{% endmacro %}
+<section><h2>Missed calls</h2><p>People who called one of your numbers and did not reach you. <a href="#numbers">Callback settings</a></p>
+{% if missed %}{{ table(missed, false) }}{% else %}<p>No missed calls.</p>{% endif %}</section>
+{% if reached %}<section><h2>Other calls to you</h2>{{ table(reached, true) }}</section>{% endif %}

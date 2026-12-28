@@ -4,13 +4,13 @@ let device, ready = false, wanted = false, connecting = false, call = null, lock
 
 // Each tab shows one part of the page. Nothing reloads, so the call and half-filled forms survive switching.
 function screen() {
-  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'campaigns', calls: 'campaigns', accountability: 'settings', mobile: 'settings', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
+  const views = [...document.querySelectorAll('[data-view]')], want = { contacts: 'leads', schedule: 'campaigns', calls: 'inbox', callbacks: 'inbox', accountability: 'settings', mobile: 'settings', headset: 'settings', audio: 'settings' }[location.hash.slice(1)] || location.hash.slice(1);   // old links still work
   const tab = views.some(v => v.dataset.view === want) ? want : 'campaigns';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -664,11 +664,11 @@ function countdown() {
 }
 setInterval(countdown, 1000);
 async function refreshLive() {
-  if (document.hidden || document.querySelector('[data-view=campaigns]').hidden) return;
+  if (document.hidden || (document.querySelector('[data-view=campaigns]').hidden && document.querySelector('[data-view=inbox]').hidden)) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
-    for (const id of ['goals', 'live', 'next', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
+    for (const id of ['goals', 'live', 'next', 'missed', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
     countdown();
   } catch (e) {}
 }
@@ -677,7 +677,7 @@ setInterval(refreshLive, 3000);
 async function saveForm(e) {
   if (e.defaultPrevented) return;
   e.preventDefault();
-  const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], [data-view=inbox], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
