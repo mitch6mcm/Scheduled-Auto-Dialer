@@ -517,6 +517,16 @@ def test_pool_spreads_evenly(tel):
     a.q("delete from calls"); run_all(new_camp(list_id=upload(many_), pool_id="-1")); assert set(used()) == {a.FROM}                               # main number chosen
     post(f"/pools/{p}", delete="1"); assert a.default_pool() == 0 and a.pick_number(p, {"phone": "+12125550111", "state": ""}) == a.FROM
 
+def test_campaign_calls_from_one_number(tel):
+    p = pool("Outbound"); post("/pools/default", pool_id=str(p)); many_ = "phone,state\n" + "".join(f"21255502{i:02},NY\n" for i in range(5)); c = new_camp(name="Miami", list_id=upload(many_), pool_id="+13055550101")
+    run_all(c); assert used() == ["+13055550101"] * 5
+    x = web.get("/", **AUTH).text; assert "Outbound (4 numbers)" in x and "Default: Outbound" in x and '<option value="+13055550101" selected>(305) 555-0101, FL' in x and "Calls from (305) 555-0101." in x and '<option value="+12125550100"' not in x
+    sch = lambda: a.one("select pool_id, caller from schedules where id=?", c); f = dict(name="Miami", list_id=a.one("select max(id) i from lists")["i"], when="hand", at="09:00", tz="America/New_York")
+    assert "not on your Twilio account" in post(f"/campaigns/{c}", **f, pool_id="+19995550000") and sch()["caller"] == "+13055550101"
+    post(f"/campaigns/{c}", **f, pool_id=str(p)); assert tuple(sch()) == (p, "") and "Calls from the Outbound pool." in web.get("/", **AUTH).text
+    post(f"/campaigns/{c}", **f, pool_id="-1"); assert tuple(sch()) == (-1, "") and "Calls from your main number." in web.get("/", **AUTH).text
+    post(f"/campaigns/{c}", **f, pool_id="+13055550101"); a.q("update sessions set status='done'"); assert "Miami will call from your default instead" in post("/numbers/release", phone="+13055550101") and tuple(sch()) == (0, "") and a.pick_number(0, {"phone": "+12125550111", "state": ""}, "+13055550101") == a.FROM
+
 def test_pool_matches_area(tel):
     p = pool(match="1"); pick = lambda ph, st="": a.pick_number(p, {"phone": ph, "state": st})
     assert pick("+13055559999") == "+13055550101" and pick("+17865559999") == "+17865550102"       # same area code

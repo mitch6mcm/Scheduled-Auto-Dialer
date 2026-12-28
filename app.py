@@ -148,7 +148,7 @@ def init_db():
     for table, col, kind in (("sessions", "mode", "text default 'auto'"), ("calls", "marked", "int default 0"),
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
                              ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
-                             ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("calls", "from_phone", "text default ''"),
+                             ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("schedules", "caller", "text default ''"), ("sessions", "caller", "text default ''"), ("calls", "from_phone", "text default ''"),
                              ("schedules", "fresh", "int default 0"), ("schedules", "locked", "real default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
@@ -259,9 +259,11 @@ def number_state(phone):
     return "DC" if place == "Washington D.C." else norm_state(place)
 
 
-def pick_number(pool_id, lead):
-    """Caller ID for this lead: the number in the pool dialed from least in the last 24 hours.
+def pick_number(pool_id, lead, only=""):
+    """Caller ID for this lead: the one number the campaign was set to, or else the number in the pool dialed from least in the last 24 hours.
     With area matching on, numbers with the lead's own area code come first, then ones from the same state."""
+    if only and one("select 1 from numbers where phone=?", only):
+        return only
     pool = one("select * from pools where id=?", pool_id) if pool_id > 0 else None
     rows = q("""select n.phone, count(c.id) dials, coalesce(max(c.at), 0) last from pool_numbers p join numbers n on n.phone=p.phone
                 left join calls c on c.from_phone=n.phone and c.at>? where p.pool_id=? group by n.phone""", time.time() - 86400, pool_id) if pool else []
@@ -367,9 +369,9 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
             list_id, max_leads = c["list_id"], c["max_leads"]
         if not (c and c["picked"]) and not one("select 1 from lists where id=?", list_id):
             return "That list no longer exists."
-        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title,pool_id,fresh) values(?,?,?,?,?,?,?,?,?,?)",
+        sid = q("insert into sessions(list_id,status,start_at,created,mode,campaign_id,max_leads,title,pool_id,fresh,caller) values(?,?,?,?,?,?,?,?,?,?,?)",
                 list_id, "calling_you", start_at or time.time(), time.time(), dial_mode(), campaign, max_leads, c["name"] if c else "",
-                (c and c["pool_id"]) or default_pool(), c["fresh"] if c else 0)
+                (c and c["pool_id"]) or default_pool(), c["fresh"] if c else 0, c["caller"] if c else "")
         ring_me(sid)
         return ""
 
@@ -586,7 +588,7 @@ def next_call():
                 return twiml(r)
             end_session(s["id"], "done", why)
             return bye(why)
-        caller = pick_number(s["pool_id"], lead)
+        caller = pick_number(s["pool_id"], lead, s["caller"])
         cid = q("insert into calls(session_id,lead_id,phone,at,from_phone) values(?,?,?,?,?)", s["id"], lead["id"], lead["phone"], time.time(), caller)
         q("update leads set attempts=attempts+1, status='retry' where id=?", lead["id"])
     d = Dial(caller_id=caller, timeout=RING_SECONDS, hangup_on_star=True, action=f"/twiml/after?s={s['id']}&c={cid}")
@@ -947,7 +949,7 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(missed=missed_calls(), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select * from pools order by name"), default_pool=default_pool(), modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
+    return dict(missed=missed_calls(), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select p.*, (select count(*) from pool_numbers x join numbers n on n.phone=x.phone where x.pool_id=p.id) size from pools p order by name"), default_pool=default_pool(), my_numbers=[dict(n) | {"state": number_state(n["phone"])} for n in q("select phone from numbers where phone!=? order by phone", FROM)], main_number=FROM, modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
 
 
 @app.get("/health")
@@ -2592,7 +2594,9 @@ def change_number(action):
         except Exception as e:
             return back(f"Not released. Twilio said: {getattr(e, 'msg', e)}")
         q("delete from numbers where phone=?", n["phone"]); q("delete from pool_numbers where phone=?", n["phone"])
-        return back(f"{tel(n['phone'])} released. You are no longer paying for it.")
+        had = [c["name"] or "A campaign" for c in q("select name from schedules where caller=?", n["phone"])]
+        q("update schedules set caller='' where caller=?", n["phone"])
+        return back(f"{tel(n['phone'])} released. You are no longer paying for it." + (f" {', '.join(had)} will call from your default instead." if had else ""))
     abort(404)
 
 
@@ -3473,6 +3477,9 @@ def save_campaign(i=0):
     pool = int(f["pool_id"]) if re.fullmatch(r"-1|\d+", f.get("pool_id", "")) else 0
     if pool > 0 and not one("select 1 from pools where id=?", pool):
         pool = 0
+    caller = f.get("pool_id", "") if f.get("pool_id", "").startswith("+") else ""      # one number instead of a pool
+    if caller and not one("select 1 from numbers where phone=?", caller):
+        return back("Not saved. That number is not on your Twilio account any more. Pick another one under Call from.")
     when = f.get("when") if f.get("when") in ("repeat", "once", "hand") else "once" if f.get("date") else "repeat"
     days = "".join(d for d in f.getlist("days") if d in list("0123456")) if when == "repeat" else ""
     try:
@@ -3492,11 +3499,11 @@ def save_campaign(i=0):
         if old and locked(now := one("select * from schedules where id=?", i)):
             return back("Not saved. " + lock_message(now))
         if old:
-            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=?, fresh=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, i)
+            q("update schedules set name=?, list_id=?, max_leads=?, days=?, at=?, tz=?, date=?, pool_id=?, fresh=?, caller=? where id=?", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, caller, i)
             if (old["days"], old["at"], old["tz"], old["date"]) != (days, at, tz, date):      # new time: let it run again, even today
                 q("update schedules set last_run='', enabled=1 where id=?", i)
         else:
-            i = q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh) values(?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh)
+            i = q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh,caller) values(?,?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, caller)
         if f.get("lockdown") and when != "hand":
             return back(f"{name} saved. " + (lock_message(one("select * from schedules where id=?", i)) if lock_down(i) else "It was not locked, because it has no start ahead."))
     return back(f"{name} saved.")
