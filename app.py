@@ -159,7 +159,7 @@ def init_db():
                              ("sessions", "campaign_id", "int default 0"), ("sessions", "max_leads", "int default 0"), ("sessions", "title", "text default ''"),
                              ("schedules", "name", "text default ''"), ("schedules", "max_leads", "int default 0"), ("schedules", "picked", "int default 0"),
                              ("schedules", "pool_id", "int default 0"), ("sessions", "pool_id", "int default 0"), ("schedules", "caller", "text default ''"), ("sessions", "caller", "text default ''"), ("calls", "from_phone", "text default ''"),
-                             ("schedules", "fresh", "int default 0"), ("schedules", "locked", "real default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
+                             ("schedules", "fresh", "int default 0"), ("schedules", "locked", "real default 0"), ("schedules", "opened", "real default 0"), ("sessions", "fresh", "int default 0"), ("calls", "note", "text default ''"), ("callbacks", "note", "text default ''")):
         if col not in [r[1] for r in con.execute(f"pragma table_info({table})")]:
             con.execute(f"alter table {table} add column {col} {kind}")
             con.commit()
@@ -829,21 +829,44 @@ def next_start(c, now, live=None):
 
 
 def locked(c, now=None):
-    """Lockdown mode: the start this campaign is locked for, or 0. It ends when that start happens, or 5 minutes after if the server was down for it."""
+    """Lockdown mode: the start this campaign is locked for, or 0. A one-time campaign is free after that. A repeating one is open while that session runs, and then locks again (see relock)."""
     return c["locked"] if c and c["locked"] > (time.time() if now is None else now) - 300 else 0
 
 
-def lock_down(i):
+def lock_down(i, now=None):
     """Turn a campaign on and lock it until its next start. Returns False if it has no start ahead."""
     c = one("select * from schedules where id=?", i)
-    start = c and next_start(dict(c) | {"enabled": 1}, time.time())
+    start = c and next_start(dict(c) | {"enabled": 1}, time.time() if now is None else now)
     if start:
-        q("update schedules set enabled=1, locked=? where id=?", start, i)
+        q("update schedules set enabled=1, locked=?, opened=0 where id=?", start, i)
     return bool(start)
 
 
+OPEN_AT_LEAST = 600            # seconds. A session that could not start, or ends at once, must not leave you without a chance to change it
+
+
+def lock_open(c, now=None):
+    """Is this repeating campaign's lock open right now? Only from its scheduled start until that session ends. One you started by hand does not count."""
+    now = time.time() if now is None else now
+    if not c or not c["opened"]:
+        return False
+    s = live_session()
+    return now - c["opened"] < OPEN_AT_LEAST or bool(s and s["campaign_id"] == c["id"] and abs(s["created"] - c["opened"]) < 60)
+
+
+def relock(now):
+    """Lock repeating campaigns again once their session is over, or when the server was down for the start."""
+    for c in q("select * from schedules where enabled=1 and (opened>0 or locked>0)"):
+        over = not lock_open(c, now) if c["opened"] else not c["date"] and not locked(c, now)
+        if over and not lock_down(c["id"], now):
+            q("update schedules set opened=0, locked=0 where id=?", c["id"])
+
+
 def lock_message(c):
-    return f"{c['name'] or 'This campaign'} is in lockdown mode. It cannot be changed, turned off or deleted until it starts: {startday(dict(start=c['locked'], tz=c['tz']))}."
+    day = startday(dict(start=c["locked"], tz=c["tz"]))
+    if c["date"]:
+        return f"{c['name'] or 'This campaign'} is in lockdown mode. It cannot be changed, turned off or deleted until it starts: {day}."
+    return f"{c['name'] or 'This campaign'} is in lockdown mode. You can only change it, turn it off or delete it while its scheduled session is running. Next one: {day}."
 
 
 def upcoming():
@@ -869,11 +892,12 @@ def tick(now=None):
             if start is None:
                 continue
             day = datetime.fromtimestamp(now, ZoneInfo(sch["tz"])).date().isoformat()
-            q("update schedules set last_run=?, enabled=?, locked=0 where id=?", day, 0 if sch["date"] else 1, sch["id"])
+            q("update schedules set last_run=?, enabled=?, locked=0, opened=? where id=?", day, 0 if sch["date"] else 1, now if not sch["date"] and (sch["locked"] or sch["opened"]) else 0, sch["id"])
             err = start_session(start_at=start, campaign=sch["id"])
             if err:
                 log.error("schedule %s did not start: %s", sch["id"], err)
                 send_email("RingAt: scheduled session did not start", err)
+        relock(now)
         for s in q("select * from sessions where status='retrying' and next_try<=?", now):
             ring_me(s["id"])
 
@@ -999,14 +1023,14 @@ def home():
             where, arg = who_sql(c["list_id"], c["id"])
             n = one(f"""select count(*) total, sum({CALLABLE}) todo,
                         sum({CALLABLE} and {NEVER_CALLED} and phone not in (select phone from dnc)) new from leads where {where}""", arg)
-            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "new": n["new"] or 0, "title": c["name"] or c["list_name"], "locked": locked(c),
+            out.append(dict(c) | {"total": n["total"], "todo": n["todo"] or 0, "new": n["new"] or 0, "title": c["name"] or c["list_name"], "locked": locked(c), "open": lock_open(c),
                                   "when": "once" if c["date"] else "repeat" if c["days"] else "hand"})
         return out
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
                  sum(d.status='callback') callbacks,
                  (select name from list_files where list_id=l.id) file from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
     return render_template("index.html", page_v=PAGE_V, pipes=pipelines(), lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
-        campaigns=campaigns(),
+        campaigns=campaigns(), locks=lock_marks(),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), gset=goal_settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
         
@@ -2059,10 +2083,15 @@ def history(i):
     return render_template("history.html", l=l, calls=q("select * from calls where phone=? order by at desc, id desc", l["phone"]))
 
 
+def lock_marks():
+    """Which campaigns are locked or open now, so the page notices when that changes."""
+    return " ".join(f"{c['id']}:{locked(c):.0f}:{int(lock_open(c))}" for c in q("select * from schedules where locked>0 or opened>0 order by id"))
+
+
 @app.get("/live")
 def live():
     d = live_data()
-    return {"live": render_template("live.html", **d), "sess": render_template("recent.html", **d) if d["copy"] else "", "recent": render_template("recent.html", **d), "missed": render_template("missed.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
+    return {"locks": lock_marks(), "live": render_template("live.html", **d), "sess": render_template("recent.html", **d) if d["copy"] else "", "recent": render_template("recent.html", **d), "missed": render_template("missed.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
 
 
 @app.post("/settings")
@@ -3690,6 +3719,10 @@ def save_campaign(i=0):
                 q("update schedules set last_run='', enabled=1 where id=?", i)
         else:
             i = q("insert into schedules(name,list_id,max_leads,days,at,tz,date,pool_id,fresh,caller) values(?,?,?,?,?,?,?,?,?,?)", name, list_id, int(n or 0), days, at, tz, date, pool, fresh, caller)
+        now = one("select * from schedules where id=?", i)
+        if f.get("lockdown") and when != "hand" and lock_open(now):
+            return back(f"{name} saved. It locks again when this session is over.")
+        q("update schedules set locked=0, opened=0 where id=?", i)
         if f.get("lockdown") and when != "hand":
             return back(f"{name} saved. " + (lock_message(one("select * from schedules where id=?", i)) if lock_down(i) else "It was not locked, because it has no start ahead."))
     return back(f"{name} saved.")
@@ -4398,19 +4431,22 @@ def change_campaign(i, action):
 
 def change_it(i, action, s):
     c = one("select * from schedules where id=?", i)
-    if action in ("delete", "toggle", "lockdown") and locked(c):
+    if action in ("delete", "toggle", "lockdown", "unlock") and locked(c):
         return back(lock_message(c))
+    if action == "unlock":
+        q("update schedules set locked=0, opened=0 where id=?", i)
+        return back(f"Lockdown mode is off for {c['name'] or 'this campaign'}." if c else "That campaign no longer exists.")
     if action == "lockdown":
         return back(lock_message(one("select * from schedules where id=?", i)) if lock_down(i) else "Not locked. This campaign has no start ahead. Click Edit to give it a time.")
     if action == "delete":
         if s and s["campaign_id"] == i:
-            return back("Stop the running session first.")
+            return back("Stop the running session first." if not c or not c["opened"] else "This campaign is calling right now. Click Turn off lockdown mode first, then stop the session, then delete it.")
         q("delete from schedules where id=?", i)
         q("delete from campaign_leads where campaign_id=?", i)
     elif action == "toggle":
         if c and not c["enabled"] and c["date"] and not next_start(dict(c) | {"enabled": 1, "last_run": ""}, time.time()):
             return back("That date and time has passed. Click Edit to pick a new one.")
-        q("update schedules set enabled=1-enabled where id=?", i)
+        q("update schedules set enabled=1-enabled, locked=0, opened=0 where id=?", i)
         if c and c["date"] and not c["enabled"]:
             q("update schedules set last_run='' where id=?", i)
     return back()

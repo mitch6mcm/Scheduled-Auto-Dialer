@@ -1045,13 +1045,17 @@ function showSess(h) {        // new calls never move the list under your mouse,
   const box = $('sess'); if (box.last === h || box.contains(document.activeElement) && document.activeElement.matches('select') || Date.now() - sessMoved < 2500) return;
   const at = box.querySelector('.scroll')?.scrollTop || 0; box.innerHTML = box.last = h; if (at && box.querySelector('.scroll')) box.querySelector('.scroll').scrollTop = at;
 }
+async function freshCamps(now) {        // a campaign locked or opened by itself: show it, unless you are in the middle of editing one
+  const box = $('camps'); if (!box || box.dataset.locks === now || box.querySelector('details[open]') || box.contains(document.activeElement)) return;
+  try { const r = await fetch('/'); if (!r.ok) return; const n = new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('camps'); if (n && $('camps') === box && !box.querySelector('details[open]')) { box.replaceWith(n); countdown(); } } catch (e) {}
+}
 async function refreshLive() {
   if (document.hidden || (document.querySelector('[data-view=campaigns]').hidden && document.querySelector('[data-view=inbox]').hidden)) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
     for (const id of ['goals', 'live', 'next', 'missed', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
-    showSess(parts.sess); countdown();
+    showSess(parts.sess); countdown(); freshCamps(parts.locks);
   } catch (e) {}
 }
 setInterval(refreshLive, 3000);

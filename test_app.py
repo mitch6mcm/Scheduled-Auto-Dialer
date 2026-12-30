@@ -415,7 +415,7 @@ def test_lockdown_until_it_starts(monkeypatch):
     t = datetime(2026, 12, 21, 8, 0, tzinfo=ZoneInfo("America/New_York")).timestamp(); clock_ = [t]; monkeypatch.setattr(a.time, "time", lambda: clock_[0])
     lid = upload(); get = lambda i: a.one("select * from schedules where id=?", i); form = dict(name="Morning", list_id=lid, when="repeat", days=["0", "1"], at="09:00", tz="America/New_York")
     i = new_camp(**form); x = web.get("/", **AUTH).text; assert f"/campaigns/{i}/lockdown" in x and 'name="lockdown"' in x and "On and locked" not in x
-    assert "cannot be changed, turned off or deleted until it starts: Today at 9:00 AM" in camp(f"/{i}/lockdown"); x = web.get("/", **AUTH).text
+    assert "while its scheduled session is running. Next one: Today at 9:00 AM" in camp(f"/{i}/lockdown"); x = web.get("/", **AUTH).text
     assert "On and locked" in x and all(f'/campaigns/{i}{p}"' not in x for p in ("/toggle", "/delete", "/lockdown", "")) and f"/campaigns/{i}/start" in x
     for p, k in (("/toggle", {}), ("/delete", {}), ("", form | {"when": "hand"}), ("", form | {"at": "23:00"})): assert "lockdown mode" in camp(f"/{i}{p}", **k); c = get(i); assert c["enabled"] and c["at"] == "09:00" and c["days"] == "01"
     assert "Not deleted" in web.post(f"/lists/{lid}/delete", follow_redirects=True, **AUTH).text and a.one("select 1 from lists where id=?", lid)
@@ -1488,3 +1488,18 @@ def test_the_person_on_the_phone_is_not_deleted():
     assert "calling right now" in post("/contacts/delete", ids=str(c["lead_id"])) and a.one("select 1 from leads where id=?", c["lead_id"])
     other = a.one("select id from leads where id!=? order by id", c["lead_id"])["id"]; assert "Deleted" in post("/contacts/delete", ids=str(other)); after(s, DialCallStatus="busy"); a.q("update calls set ended=1, marked=1"); nxt(s)
     assert a.one("select lead_id from calls order by id desc limit 1")["lead_id"] not in (other, c["lead_id"])
+
+def test_repeating_lockdown_comes_back(monkeypatch):
+    t = datetime(2026, 12, 21, 8, 0, tzinfo=ZoneInfo("America/New_York")).timestamp(); clock_ = [t]; monkeypatch.setattr(a.time, "time", lambda: clock_[0]); H, D = 3600, 86400
+    lid = upload(); form = dict(name="Morning", list_id=lid, when="repeat", days=list("0123456"), at="09:00", tz="America/New_York"); i = new_camp(**form, lockdown="1"); get = lambda: a.one("select * from schedules where id=?", i)
+    def to(x): clock_[0] = x; a.tick()
+    page = lambda: web.get("/", **AUTH).text; refused = lambda: "in lockdown mode. You can only" in camp(f"/{i}/toggle") and "in lockdown mode" in camp(f"/{i}", **form | {"at": "11:00"}) and "in lockdown mode" in camp(f"/{i}/unlock") and get()["enabled"] and get()["at"] == "09:00"
+    assert get()["locked"] == t + H and refused()
+    camp(f"/{i}/start"); assert a.live_session()["campaign_id"] == i and refused(); web.post("/session/stop", **AUTH)                     # started by hand: still locked
+    to(t + H); assert a.live_session() and not a.locked(get()) and "Lockdown mode is open" in page() and "Turn off lockdown mode" in page() and "first, then stop" in camp(f"/{i}/delete")
+    to(t + 3 * H); assert not a.locked(get()) and a.lock_open(get())                                                                       # a long session: open until it ends
+    marks = web.get("/live", **AUTH).json["locks"]; web.post("/session/stop", **AUTH); to(t + 3 * H + 5); assert get()["locked"] == t + H + D and refused() and web.get("/live", **AUTH).json["locks"] != marks
+    to(t + H + D); web.post("/session/stop", **AUTH); to(clock_[0] + 500); assert not a.locked(get()); assert "locks again when this session" in camp(f"/{i}", **form | {"at": "10:00", "lockdown": "1"}); to(t + H + D + 601); assert get()["locked"] == t + 2 * H + D and get()["at"] == "10:00"     # over at once: still 10 minutes to change it
+    to(t + 5 * D); assert get()["locked"] == t + 5 * D + 2 * H                                                                             # the server was down for days: it is locked again
+    to(t + 5 * D + 2 * H); assert "Lockdown mode is off for Morning" in camp(f"/{i}/unlock"); web.post("/session/stop", **AUTH); to(t + 5 * D + 4 * H); assert not a.locked(get()) and not get()["opened"]
+    camp(f"/{i}/lockdown"); to(t + 6 * D + 2 * H); camp(f"/{i}/toggle"); web.post("/session/stop", **AUTH); to(t + 6 * D + 5 * H); assert not get()["enabled"] and not a.locked(get())             # turned off in time: stays off
