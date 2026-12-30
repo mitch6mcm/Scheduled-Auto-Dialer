@@ -226,11 +226,11 @@ def test_report_totals():
     for days, outs in ((0, ["interested", "voicemail", "voicemail", "failed"]), (1, ["no answer"]), (400, ["busy", "answered"])):
         for o in outs: a.q("insert into calls(phone,outcome,at) values('+12125550111',?,?)", o, now - days * 86400)
     get = lambda **k: web.get("/report", query_string=k, **AUTH).text
-    dials = lambda x: int(rx.search(r'class="big"><b>([\d,]+)', x)[1])
+    dials = lambda x: int(rx.search(r'<dt>Total dials</dt><dd>([\d,]+)', x)[1])
     x = get(view="day"); assert dials(x) == 3 and "1 more did not go through" in x and "In progress" not in x
     assert dials(get(view="day", back="1")) == 1 and dials(get(view="all")) == 6 and "Total" in get(view="all")
     x = get(view="all"); assert sum(int(v) for v in rx.findall(r"</span></td><td><b>(\d+)</b>", x)) == 6
-    assert "<b>0</b> total dials" in get(view="day", back="5") and get(view="x", back="-1") and get(view="month", back="999999")
+    assert "<dt>Total dials</dt><dd>0</dd>" in get(view="day", back="5") and get(view="x", back="-1") and get(view="month", back="999999")
     assert web.get("/report").status_code == 401
 
 def test_modes_never_both_never_neither():
@@ -1062,7 +1062,7 @@ def test_reporting_shows_everything_without_dials(fresh):
     a.q("delete from calls"); heads = lambda x: re.findall("<th>(.*?)</th>", x)
     page = web.get("/", **AUTH).text; assert ">Reporting</a>" in page and "<h1>Reporting</h1>" in page and "Reports" not in page
     empty = {v: web.get("/report", query_string=v, **AUTH).text for v in ("view=day", "view=day&back=3", "view=week", "view=month", "view=all")}
-    for v, x in empty.items(): assert "<b>0</b> total dials" in x and "<h3>Every disposition</h3>" in x and "<h3>Outcomes by day</h3>" in x and "<h3>Rates by day</h3>" in x and "Voicemail" in x and "<td>0%</td>" in x and "1 minute or more)</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
+    for v, x in empty.items(): assert "<dt>Total dials</dt><dd>0</dd>" in x and "<h3>Every disposition</h3>" in x and "<h3>Outcomes by day</h3>" in x and "<h3>Rates by day</h3>" in x and "Voicemail" in x and "<td>0%</td>" in x and "1 minute or more)</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
     assert "<dt>First dial</dt><dd>None yet</dd>" in empty["view=day"] and "<dt>Last dial</dt><dd>None</dd>" in empty["view=day&back=3"] and empty["view=day"].count("<tr>") == 15 and '<tr class="sum">' in empty["view=week"]
     a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<b>1</b> total dial<" in x and "<dt>First dial</dt><dd>None yet" not in x and heads(x) == heads(empty["view=day"])
 
@@ -1254,3 +1254,10 @@ def test_leads_already_here_can_go_into_a_pipeline(opp):
     up("phone,name\n" + "".join(f"21255503{i:02},P{i}\n" for i in range(99)) + "3055550199,Q\n3055550198,R\n"); x = see(); assert x.count("data-pk=") == 100 and "Select all 101<" in x and "Showing the first 100" in x; assert "Put 101 contacts" in add(stage=stage(p, "New"), all="1").get_data(as_text=True)
     assert board().count("data-oppx") == 3 and "Edit pipeline" not in board()
 
+def test_reporting_shows_the_totals(fresh):
+    a.q("delete from calls"); now = time.time() - 5
+    for out, secs, ans in (("no answer", 0, 0), ("voicemail", 9, 1), ("busy", 0, 0), ("answered", 20, 1), ("conversation", 80, 1), ("interested", 200, 1), ("interested", 30, 1), ("not interested", 15, 1), ("failed", 0, 0)): a.q("insert into calls(phone,outcome,duration,answered,at) values('+12125550111',?,?,?,?)", out, secs, ans, now)
+    tot = lambda x: re.findall("<dt>(.*?)</dt><dd>(.*?)</dd>", x[x.index("<h3>Totals</h3>"):x.index("</dl>")]); want = [("Total dials", "8"), ("Unanswered", "3"), ("Answered", "5"), ("Conversations (1 minute or more)", "2"), ("Not interested", "1"), ("Interested", "2")]
+    d, w = (web.get(f"/report?view={v}", **AUTH).text for v in ("day", "all")); assert tot(d) == tot(w) == want and "Totals by day" not in d and "Totals by day" in w
+    row = w[w.index("Totals by day"):]; assert re.findall("<td>(?:<b>)?([\\d,]+)", row[:row.index("</table>")])[:6] == ["8", "3", "5", "2", "1", "2"]
+    a.q("delete from calls"); assert [n for _, n in tot(web.get("/report?view=day", **AUTH).text)] == ["0"] * 6
