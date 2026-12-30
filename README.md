@@ -99,6 +99,8 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 **Automated pipeline changes**, beside the title, moves cards by themselves. Pick a disposition, a pipeline, and the stages to move from and to. It applies whenever a call gets that disposition, in Autopilot, in Manual, or when you change someone's latest call later. It only moves contacts already in that pipeline. If a call's disposition is changed, the last one decides: the card moves from where it was before the call.
 
 ## Contacts
+Your CSV file can have any columns. Only a phone column is needed; RingAt also uses name, company, state and consent. Everything else is kept as it is, and shows on the call screen under **Contact information** and in each profile.
+
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 
 **Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click a name for their full profile: everything from your file, totals for each result, every call, and any time they called back. **History** shows just the calls.

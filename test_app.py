@@ -1274,3 +1274,13 @@ def test_recent_calls_are_on_the_call_screen_too(fresh):
     page = web.get("/", **AUTH).text; box = page[page.index('<div id="sess">'):page.index('<div id="next">')]; assert "Recent calls" in box and page.count("<h2>Recent calls</h2>") == 2 and page.index('id="sess"') < page.index('data-view="inbox"')
     i = a.one("select min(id) i from calls where session_id=?", s["id"])["i"]; assert web.post(f"/calls/{i}/change", data={"result": "interested"}, **AUTH).json["ok"] and 'value="interested" selected' in live()["sess"] and a.live_session() and last()["outcome"] == "dialing"     # the call going on now is not touched
     a.end_session(s["id"], "done", ""); assert live()["sess"]; a.q("update calls set at=at-4000"); assert live()["sess"] == "" and "Recent calls" in live()["recent"]
+
+def test_every_column_of_the_file_shows_while_you_call(fresh, monkeypatch):
+    rows = "First Name,Last Name,Phone,Account Name,State,Job Title,Website,Roof age,Mobile,Notes,Empty\nAnn,Lee,212-555-0111,Lee Roofing,NY,Owner,https://lee.example.com,\"12 <b>years</b>\",917-555-0100,Likes email,\nBob,Ray,2125550112,,NY,Manager,javascript:alert(1),3,,,\n"
+    lid = upload(rows); assert a.start_session(lid) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); see = lambda: web.get("/headset/state", **AUTH).text; x = see(); box = x[x.index('class="cinfo"'):x.index("</dl>")]
+    assert re.findall("<dt>(.*?)</dt>", box) == ["Job Title", "Website", "Roof age", "Mobile", "Notes"] and "Owner" in box and '<a href="https://lee.example.com" target="_blank"' in box and "12 &lt;b&gt;years" in box and "Ann Lee" in x and "Lee Roofing" in x          # no name, phone or state twice
+    with monkeypatch.context() as m: m.setattr(a, "file_details", lambda l: 1 / 0); assert see() == x                    # the file is read once, not every second
+    after(s, DialCallStatus="no-answer"); nxt(s); y = see(); assert "Manager" in y and "Owner" not in y                                                           # the next person's own details
+def test_call_screen_without_extra_columns(fresh): s = begin(); nxt(s); assert "Contact information" not in web.get("/headset/state", **AUTH).text and "<h2 class=\"lead\">A</h2>" in web.get("/headset/state", **AUTH).text
+def test_call_screen_never_links_to_scripts(fresh):
+    upload("phone,state,Site\n2125550112,NY,javascript:alert(1)\n"); assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert "javascript:alert(1)" in x and "href" not in x[x.index("cinfo"):x.index("</dl>")]

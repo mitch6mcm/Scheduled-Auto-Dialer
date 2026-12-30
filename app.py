@@ -1930,6 +1930,26 @@ def file_details(lead):
     return []
 
 
+call_info = {"key": None, "rows": []}          # the call screen asks every second, so the file is only read once for each person
+
+
+def info_on_call(c):
+    """Every column of the uploaded file for the person on this call, except what the call screen already shows."""
+    lead = one("select d.*, l.created from leads d join lists l on l.id=d.list_id where d.id=?", c["lead_id"]) if c and c["lead_id"] else None
+    if not lead:
+        return []
+    key = (lead["id"], lead["list_id"], lead["created"])
+    if call_info["key"] != key:
+        rows = file_details(lead)
+        col, name = find_columns([h for h, _ in rows]), lead["name"].lower()
+        on_screen = {"phone": lambda v: norm_phone(v) == lead["phone"], "name": lambda v: v.lower() == name, "first": lambda v: v.lower() in name, "last": lambda v: v.lower() in name,
+                     "company": lambda v: v == lead["company"], "state": lambda v: norm_state(v) == lead["state"], "consent": lambda v: True}
+        hide = {at for k, at in col.items() if at is not None and on_screen[k](rows[at][1])}
+        rows = [r for n, r in enumerate(rows) if n not in hide]
+        call_info.update(key=key, rows=rows)
+    return call_info["rows"]
+
+
 @app.get("/contacts/<int:i>")
 def profile(i):
     l = one("select d.*, s.name list_name from leads d left join lists s on s.id=d.list_id where d.id=?", i)
@@ -3300,7 +3320,7 @@ def headset_state():
     c = one("""select c.*, d.name, d.company, d.state from calls c left join leads d on d.id=c.lead_id
                where c.session_id=? order by c.id desc limit 1""", s["id"]) if s else None
     wait = max(0, int(s["start_at"] - time.time())) if s else 0
-    return render_template("headset_state.html", s=s, c=c, about=contact_note(c["phone"]) if c else "", wait=wait, need=unmarked(s, c), modes=MODES,
+    return render_template("headset_state.html", s=s, c=c, info=info_on_call(c), about=contact_note(c["phone"]) if c else "", wait=wait, need=unmarked(s, c), modes=MODES,
         results=(names := results()) + [x for x in ("busy", "no answer") if c and c["outcome"] == x and x not in names],
         last=None if s else one("select * from sessions order by id desc limit 1"))
 

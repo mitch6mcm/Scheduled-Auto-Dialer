@@ -378,7 +378,8 @@ async function refreshState() {
       // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
       const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;
       if (old) sendNote(old);
-      $('state').innerHTML = h; lastState = plain(h); $('state').hidden = !h.trim();
+      const was = $('state').querySelector('.cinfo'), down = was?.scrollTop;
+      $('state').innerHTML = h; lastState = plain(h); const info = $('state').querySelector('.cinfo'); if (down && info?.dataset.lead === was.dataset.lead) info.scrollTop = down; $('state').hidden = !h.trim();
       const now = $('state').querySelector('[data-note]');
       if (old && now && now.dataset.note === old.dataset.note) { now.value = old.value; if (typing) { now.focus({ preventScroll: true }); now.setSelectionRange(...at); } }
     } }
