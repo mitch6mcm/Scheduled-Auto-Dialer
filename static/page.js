@@ -21,7 +21,7 @@ addEventListener('hashchange', () => {
 });
 
 // ----- headset -----
-function banner() {   // the dot beside Settings in the sidebar
+function banner() {   // the dot beside Settings: only shown when the audio needs you
   if (!hasHeadset) return;
   const t = ready ? 'connected' : needClick ? 'needs one click' : connecting ? 'connecting' : 'not connected';
   $('dot').className = ready ? 'ok' : ''; $('dott').textContent = 'audio ' + t; $('dot').title = 'Audio ' + t;
