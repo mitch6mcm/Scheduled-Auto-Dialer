@@ -1470,3 +1470,21 @@ def test_ended_calendar_keeps_the_sheet(cald, monkeypatch):
     a.set_kv("gs_refresh", "SHEET"); a.set_kv("gc_refresh", "CAL"); a.set_kv("gc_email", "me@x.com"); x = look()[0]
     assert "Reconnect Google Calendar" in x and a.get_kv("gs_refresh") == "SHEET" and not a.get_kv("gc_refresh")
     for k in ("gs_refresh", "gc_email"): a.set_kv(k, "")
+
+def test_delete_contacts():
+    lid = upload(FIVE); other = upload("phone,name\n2125550131,Twin\n"); ids = {r["name"]: r["id"] for r in a.q("select id,name from leads")}; P = {r["name"]: r["phone"] for r in a.q("select name,phone from leads")}
+    rm = lambda *n: post("/contacts/delete", ids=",".join(str(ids[x]) for x in n)); left = lambda: {r["name"] for r in a.q("select name from leads")}
+    a.q("delete from cards"); a.q("delete from stages"); a.q("delete from pipelines"); a.new_pipeline("Pipe", ["New"]); st = a.one("select id from stages")["id"]; a.to_stage(st, [(P[n], n, "") for n in ("P0", "P2")])
+    camp("/pick", campaign="new", name="Hot", do="add", ids=f"{ids['P0']},{ids['P2']}"); c = a.one("select id from schedules")["id"]
+    a.q("insert into calls(lead_id,phone,outcome,at) values(?,?,'busy',1)", ids["Twin"], P["Twin"]); a.block(P["P2"])
+    assert "Tick at least" in post("/contacts/delete", ids="") and "already gone" in post("/contacts/delete", ids="9999")
+    a.q("update schedules set locked=? where id=?", time.time() + 900, c); assert "Not deleted. A locked campaign" in rm("P1", "P2") and len(left()) == 6; a.q("update schedules set locked=0")
+    assert "Deleted P2." in rm("P2") and "P2" not in left() and a.one("select 1 from dnc where phone=?", P["P2"]) and [r["name"] for r in a.q("select name from cards")] == ["P0"] and a.one("select count(*) n from campaign_leads")["n"] == 1
+    assert "Deleted 2 contacts." in rm("P3", "Twin") and left() == {"P0", "P1", "P4"} and a.one("select count(*) n from calls")["n"] == 1
+    upload("phone,name\n2125550177,Stranger\n"); assert a.one("select id from leads where name='Stranger'")["id"] == ids["Twin"] and not a.one("select 1 from calls where lead_id=?", ids["Twin"])      # the id is used again
+
+def test_the_person_on_the_phone_is_not_deleted():
+    lid = upload(FIVE); s = go(new_camp(list_id=lid, when="hand", days=[])); nxt(s); c = a.one("select * from calls order by id desc limit 1")
+    assert "calling right now" in post("/contacts/delete", ids=str(c["lead_id"])) and a.one("select 1 from leads where id=?", c["lead_id"])
+    other = a.one("select id from leads where id!=? order by id", c["lead_id"])["id"]; assert "Deleted" in post("/contacts/delete", ids=str(other)); after(s, DialCallStatus="busy"); a.q("update calls set ended=1, marked=1"); nxt(s)
+    assert a.one("select lead_id from calls order by id desc limit 1")["lead_id"] not in (other, c["lead_id"])

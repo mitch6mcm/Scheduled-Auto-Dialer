@@ -453,6 +453,11 @@ $('dash').addEventListener('change', e => {
   if (id) picks[e.target.checked ? 'add' : 'delete'](id);
   if (id || e.target.id === 'pc') showPicks();
 });
+function deletePeople(ids) {
+  if (!ids.length || !confirm(`Delete ${ids.length === 1 ? 'this contact' : `these ${ids.length} contacts`}? This cannot be undone. They also leave your campaigns and pipelines. Past calls still count in Reporting.`)) return;
+  if ($('file').open) $('file').close();
+  const f = $('delform'); f.elements.ids.value = ids.join(','); f.requestSubmit();
+}
 const find = { list: '', q: '', sort: 'added', page: 1 };
 let asked = 0, typing;
 async function loadContacts() {
@@ -473,6 +478,7 @@ $('dash').addEventListener('click', async e => {
   const link = e.target.closest('[data-list]'), pg = e.target.closest('[data-page]'), b = e.target.closest('[data-history]');
   const all = e.target.closest('[data-all]')?.dataset.all;
   if (e.target.id === 'pclear') { picks.clear(); showPicks(); }
+  if (e.target.id === 'pdelete') deletePeople([...picks]);
   if (e.target.id === 'premove') { $('pc').value = find.list.slice(1); $('pn').required = false; }
   if (all === 'page') document.querySelectorAll('[data-pick]').forEach(x => picks.add(x.dataset.pick));
   if (all === 'all') try { (await (await fetch('/contacts/ids?' + new URLSearchParams(find))).json()).forEach(i => picks.add(String(i))); } catch (x) {}
@@ -936,6 +942,7 @@ document.addEventListener('click', async e => {
     catch (x) { no.disabled = false; no.textContent = 'That did not go through. Try again'; }
     return;
   }
+  const del = e.target.closest('[data-delete]'); if (del) return deletePeople([del.dataset.delete]);
   if (e.target.id === 'fclose' || e.target === box) return box.close();
   if (!b) return;
   if (!box.open) { box.textContent = 'Opening.'; box.showModal(); }
@@ -1063,6 +1070,7 @@ async function saveForm(e) {
     if (!d) throw Error();
     const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox', 'chgbox', 'calbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
+    if (f.id === 'delform' && /^Deleted/.test(d.querySelector('.note')?.textContent.trim() || '')) f.elements.ids.value.split(',').forEach(i => picks.delete(i));
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);
     if (refused || (goalDirty && !goalsBefore.contains(f)) || (f.id === 'goalform' && rowsOpen)) { b.disabled = false; keep.push(goalsBefore); if (f.id === 'goalform' && !refused) goalFormTyped = false; } else goalFormTyped = false; keep.forEach(n => $(n.id).replaceWith(n)); if ($('newcamp').open) popupAfter(f); goalCheck(); if (f.matches('.buy') && /^You bought/.test(d.querySelector('.note')?.textContent.trim() || '')) $('found').textContent = ''; banner(); screen(); countdown(); scrollTo(0, stay ? y : 0);

@@ -57,7 +57,7 @@
 <form method="post" action="/campaigns/pick" id="pickform" hidden><input type="hidden" name="ids" id="pids"><b id="pcount"></b>
 <div><label for="pc">Add to</label><select id="pc" name="campaign"><option value="new">New campaign</option>{% for c in campaigns if c.picked %}<option value="{{ c.id }}">{{ c.title }}</option>{% endfor %}{% for p in pipes %}<optgroup label="Pipeline: {{ p.name }}">{% for s in p.stages %}<option value="s{{ s.id }}">{{ s.name }}</option>{% endfor %}</optgroup>{% endfor %}</select></div>
 <div id="pnew"><label for="pn">Its name</label><input id="pn" name="name" maxlength="60" placeholder="Hot leads"></div>
-<button class="go" name="do" value="add">Add</button><button class="stop" name="do" value="remove" id="premove" hidden>Remove from this campaign</button><button type="button" id="pclear">Clear</button></form></section>
+<button class="go" name="do" value="add">Add</button><button class="stop" name="do" value="remove" id="premove" hidden>Remove from this campaign</button><button type="button" class="stop" id="pdelete">Delete</button><button type="button" id="pclear">Clear</button></form><form method="post" action="/contacts/delete" id="delform" hidden><input type="hidden" name="ids"></form></section>
 </div>
 <div data-view="calendar" hidden><h1>Calendar</h1>
 <div id="calbox"><section><p>Loading.</p></section></div></div>

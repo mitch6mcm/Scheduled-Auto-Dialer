@@ -1988,6 +1988,31 @@ def profile(i):
         blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))
 
 
+@app.post("/contacts/delete")
+def delete_contacts():
+    """Delete the contacts you ticked. Their calls stay in the log and in Reporting, and a do-not-call number stays blocked."""
+    ids = {int(x) for x in request.form.get("ids", "").split(",") if x.isdigit()}
+    with lock:
+        people = [l for l in q("select id, list_id, phone, name from leads") if l["id"] in ids]
+        if not people:
+            return back("Not deleted. Those contacts are already gone." if ids else "Tick at least one contact first.")
+        s = live_session()
+        c = one("select * from calls where session_id=? order by id desc limit 1", s["id"]) if s else None
+        if c and c["lead_id"] in ids and (not c["ended"] or unmarked(s, c)):
+            return back("Not deleted. One of them is the person you are calling right now. Finish that call first.")
+        for k in q("select * from schedules where locked>0"):
+            inside = {r["lead_id"] for r in q("select lead_id from campaign_leads where campaign_id=?", k["id"])}
+            if locked(k) and any(l["id"] in inside if k["picked"] else l["list_id"] == k["list_id"] for l in people):
+                return back("Not deleted. A locked campaign is going to call " + ("this contact. " if len(people) == 1 else "some of these contacts. ") + lock_message(k))
+        gone = [(l["id"],) for l in people]
+        many("update calls set lead_id=-lead_id where lead_id=?", gone)           # ids get used again, so old calls must not point at a new person
+        many("delete from campaign_leads where lead_id=?", gone)
+        many("delete from leads where id=?", gone)
+        many("delete from cards where phone=?1 and not exists (select 1 from leads where phone=?1)", [(l["phone"],) for l in people])
+    who = people[0]["name"] or "1 contact"
+    return back(f"Deleted {who if len(people) == 1 else plural(len(people))}. Past calls still count in Reporting.")
+
+
 def contact_note(phone):
     row = one("select note from contact_notes where phone=?", phone)
     return row["note"] if row else ""
@@ -3583,6 +3608,7 @@ def del_list(i):
             return back("Not deleted. This list is used by a locked campaign. " + lock_message(c))
     q("delete from schedules where list_id=? and picked=0", i)
     q("delete from campaign_leads where lead_id in (select id from leads where list_id=?)", i)
+    q("update calls set lead_id=-lead_id where lead_id in (select id from leads where list_id=?)", i)      # ids get used again, so old calls must not point at a new person
     q("delete from leads where list_id=?", i)
     q("delete from lists where id=?", i)
     q("delete from list_files where list_id=?", i)

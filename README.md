@@ -108,7 +108,7 @@ Your CSV file can have any columns. Only a phone column is needed; RingAt also u
 
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 
-**Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click a name for their full profile: everything from your file, totals for each result, every call, and any time they called back. **History** shows just the calls.
+**Contacts**, on the **Leads** tab, shows everyone you uploaded, how many times each was called, and when. Click a name for their full profile: everything from your file, totals for each result, every call, and any time they called back. **History** shows just the calls. To delete people, tick them and click **Delete**, or use **Delete this contact** at the bottom of a profile. They leave your campaigns and pipelines. Their past calls still count in Reporting, and do-not-call numbers stay blocked. The file you uploaded is not changed.
 
 Each profile has a notes box for the person and one for every call. During a session, the call screen shows the person's notes and has a box for notes on that call. Notes save by themselves. The downloaded call log includes the call notes. Counts go by phone number, so they survive deleting a list and uploading it again. Calls that never went through are listed but not counted.
 
