@@ -115,6 +115,9 @@ create table if not exists pools(id integer primary key, name text, match_area i
 create table if not exists pool_numbers(pool_id int, phone text, primary key(pool_id, phone));
 create table if not exists callbacks(id integer primary key, phone text, to_phone text, result text default 'missed', at real);
 create table if not exists campaign_leads(campaign_id int, lead_id int, primary key(campaign_id, lead_id));
+create table if not exists pipelines(id integer primary key, name text, created real);
+create table if not exists stages(id integer primary key, pipeline_id int, name text, pos int);
+create table if not exists cards(id integer primary key, pipeline_id int, stage_id int, phone text, name text, company text, pos int, moved real, unique(pipeline_id, phone));
 create table if not exists goals(at text primary key, dials int, cents int);
 create table if not exists goal_days(day text, at text, dials int, cents int, result text default '', made int default 0,
   pay text default '', error text default '', tried real default 0, ref text default '', primary key(day, at));
@@ -983,7 +986,7 @@ def home():
     lists = q("""select l.*, count(d.id) total, sum(d.status='new') todo, sum(d.status='dnc' or (d.status='skipped' and d.reason!='failed')) skipped,
                  sum(d.status='callback') callbacks,
                  (select name from list_files where list_id=l.id) file from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc""")
-    return render_template("index.html", page_v=PAGE_V, lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
+    return render_template("index.html", page_v=PAGE_V, pipes=pipelines(), lists=lists, problems=problems(), tz=DEFAULT_TZ, my_phone=MY_PHONE,
         campaigns=campaigns(),
         dnc=one("select count(*) n from dnc")["n"], days="Mon Tue Wed Thu Fri Sat Sun".split(), skip_cells=SKIP_CELLS, acct=acct(), disps=dispositions(), set=settings(), gset=goal_settings(), zones=ZONES + [DEFAULT_TZ] * (DEFAULT_TZ not in ZONES),
         hour_names=[(h, clock(f"{h:02}:00")) for h in range(8, 22)],
@@ -1933,7 +1936,7 @@ def profile(i):
                  where (picked=0 and list_id=?) or (picked=1 and id in (select campaign_id from campaign_leads where lead_id=?)) order by name""", l["list_id"], i)
     return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=file_details(l), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
         talk=sum(c["duration"] for c in placed if c["outcome"] != "voicemail"), long=sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in placed),
-        first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps],
+        first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps], pipes=q("select p.name pipeline, s.name stage from cards c join pipelines p on p.id=c.pipeline_id join stages s on s.id=c.stage_id where c.phone=? order by p.id", l["phone"]),
         blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))
 
 
@@ -3431,6 +3434,7 @@ def add_list():
             con.executemany("insert into leads(list_id,name,phone,company,state,consent) values(?,?,?,?,?,?)", batch)
         con.close()
     msg = f"Added {good} leads. Left out {bad} with bad phone numbers and {dup} duplicates."
+    msg += to_stage(request.form.get("stage_id"), [(phone, name, company) for _, name, phone, company, _, _ in batch])
     if nostate:
         msg += f" {nostate} have no state, so they are only called in the hours that are allowed in every US time zone."
     return back(msg)
@@ -3583,6 +3587,9 @@ def pick_contacts():
     rows = [r for r in q("select id, status, reason from leads") if r["id"] in ids]
     if not rows:
         return back("Tick at least one contact first.")
+    if (st := f.get("campaign", "")).startswith("s"):          # a pipeline stage instead of a campaign
+        people = [l for l in q("select id, phone, name, company from leads") if l["id"] in ids]
+        return back(to_stage(st[1:], [(l["phone"], l["name"], l["company"]) for l in people]).strip() or "That pipeline stage no longer exists.")
     with lock:
         c = one("select * from schedules where id=? and picked=1", f.get("campaign")) if f.get("campaign", "").isdigit() else None
         if f.get("campaign") != "new" and not c:
@@ -3602,6 +3609,133 @@ def pick_contacts():
     blocked = sum(r["status"] == "dnc" or (r["status"] == "skipped" and r["reason"] != "failed") for r in rows)
     return back(f"Added {plural(len(rows))} to {name}." + ("" if c else " Open Campaigns to start it or give it a time.")
                 + (f" {blocked} of them will not be called, because they asked not to be called or their number was ruled out." if blocked else ""))
+
+
+# ---------- opportunities: pipelines you make yourself, with a card for each contact ----------
+CARDS_SHOWN = 50               # in each stage, until you ask for the rest
+FIRST_STAGES = "New\nContacted\nInterested\nWon\nLost"
+
+
+def pipelines():
+    """[{id, name, stages: [...]}], oldest first."""
+    stages = q("select * from stages order by pos, id")
+    return [dict(p) | {"stages": [s for s in stages if s["pipeline_id"] == p["id"]]} for p in q("select * from pipelines order by id")]
+
+
+def short(v, n=60):
+    return " ".join((v or "").split())[:n]
+
+
+def to_stage(stage_id, people):
+    """Put (phone, name, company) in a stage, at the bottom. Someone already in that pipeline stays where they are. Returns a sentence, or ''."""
+    s = one("select s.*, p.name pipeline from stages s join pipelines p on p.id=s.pipeline_id where s.id=?", stage_id) if str(stage_id or "").isdigit() else None
+    if not s:
+        return ""
+    with lock:
+        there = {r["phone"] for r in q("select phone from cards where pipeline_id=?", s["pipeline_id"])}
+        new = list({x[0]: x for x in people if x[0] not in there}.values())
+        end = one("select coalesce(max(pos),0) n from cards where stage_id=?", s["id"])["n"]
+        many("insert or ignore into cards(pipeline_id,stage_id,phone,name,company,pos,moved) values(?,?,?,?,?,?,?)",
+             [(s["pipeline_id"], s["id"], phone, name, company, end + n, time.time()) for n, (phone, name, company) in enumerate(new, 1)])
+    old = len({x[0] for x in people}) - len(new)
+    return f" Put {plural(len(new))} in {s['pipeline']}, under {s['name']}." + (f" {old} {'was' if old == 1 else 'were'} already in that pipeline and did not move." if old else "")
+
+
+@app.get("/opportunities")
+def opportunities():
+    pipes, want = pipelines(), request.args.get("p") or get_kv("pipe")
+    now = next((p for p in pipes if str(p["id"]) == want), pipes[0] if pipes else None)
+    if now and str(now["id"]) != get_kv("pipe"):
+        set_kv("pipe", now["id"])
+    board = []
+    for s in now["stages"] if now else []:
+        total = one("select count(*) n from cards where stage_id=?", s["id"])["n"]
+        cards = q("""select c.*, (select id from leads where phone=c.phone order by id desc limit 1) lead_id,
+                     coalesce((select nullif(name,'') from leads where phone=c.phone order by id desc limit 1), c.name) title,
+                     coalesce((select nullif(company,'') from leads where phone=c.phone order by id desc limit 1), c.company) firm,
+                     (select count(*) from calls where phone=c.phone and outcome!='failed') times,
+                     (select outcome from calls where phone=c.phone and outcome!='failed' order by at desc, id desc limit 1) result,
+                     (select 1 from dnc where phone=c.phone) blocked from cards c where c.stage_id=? order by c.pos, c.id limit ?""",
+                  s["id"], -1 if request.args.get("all") == str(s["id"]) else CARDS_SHOWN)
+        board.append(dict(s) | {"total": total, "cards": cards})
+    return render_template("opportunities.html", pipes=pipes, now=now, board=board, first=FIRST_STAGES)
+
+
+@app.post("/opportunities/<action>")
+def change_opportunities(action):
+    f, name = request.form, short(request.form.get("name"))
+    if action == "new":
+        stages = list(dict.fromkeys(x for x in (short(line) for line in f.get("stages", "").splitlines()) if x))[:30]
+        if not name:
+            return back("Not made. Give the pipeline a name.")
+        if not stages:
+            return back("Not made. Write at least one stage.")
+        with lock:
+            i = q("insert into pipelines(name,created) values(?,?)", name, time.time())
+            many("insert into stages(pipeline_id,name,pos) values(?,?,?)", [(i, s, n) for n, s in enumerate(stages)])
+            set_kv("pipe", i)
+        return back(f"{name} is ready.")
+    if action in ("rename", "delete"):
+        p = one("select * from pipelines where id=?", f.get("id"))
+        if not p:
+            return back("That pipeline no longer exists.")
+        if action == "rename":
+            if not name:
+                return back("Not saved. Give the pipeline a name.")
+            q("update pipelines set name=? where id=?", name, p["id"])
+            return back("Saved.")
+        with lock:
+            for t in ("cards", "stages"):
+                q(f"delete from {t} where pipeline_id=?", p["id"])
+            q("delete from pipelines where id=?", p["id"])
+        return back(f"{p['name']} is deleted. Its contacts are still under Leads.")
+    # the rest is sent by the board itself, and answers with a message only when something is wrong
+    with lock:
+        if action == "stage-add":
+            p = one("select * from pipelines where id=?", f.get("id"))
+            if not p or not name:
+                return "Give the stage a name.", 400
+            if one("select count(*) n from stages where pipeline_id=?", p["id"])["n"] >= 30:
+                return "A pipeline can have up to 30 stages.", 400
+            q("insert into stages(pipeline_id,name,pos) select ?,?,coalesce(max(pos),0)+1 from stages where pipeline_id=?", p["id"], name, p["id"])
+            return "", 204
+        if action == "remove":
+            q("delete from cards where id=?", f.get("card"))
+            return "", 204
+        s = one("select * from stages where id=?", f.get("stage"))
+        if not s:
+            return "That stage no longer exists.", 400
+        if action == "stage-name":
+            if not name:
+                return "A stage needs a name.", 400
+            q("update stages set name=? where id=?", name, s["id"])
+            return "", 204
+        row = [r["id"] for r in q("select id from stages where pipeline_id=? order by pos, id", s["pipeline_id"])]
+        at = row.index(s["id"])
+        if action == "stage-move":
+            to = max(0, min(len(row) - 1, at + (1 if f.get("way") == "right" else -1)))
+            row.insert(to, row.pop(at))
+            many("update stages set pos=? where id=?", list(enumerate(row)))
+            return "", 204
+        if action == "stage-delete":
+            if len(row) == 1:
+                return "A pipeline needs at least one stage.", 400
+            other = row[at - 1] if at else row[1]          # its cards go to the stage before it
+            end = one("select coalesce(max(pos),0) n from cards where stage_id=?", other)["n"]
+            q("update cards set stage_id=?, pos=pos+? where stage_id=?", other, end + 1, s["id"])
+            q("delete from stages where id=?", s["id"])
+            return "", 204
+        if action == "move":
+            c = one("select * from cards where id=? and pipeline_id=?", f.get("card"), s["pipeline_id"])
+            if not c:
+                return "That card is not in this pipeline any more.", 400
+            ids = [r["id"] for r in q("select id from cards where stage_id=? and id!=? order by pos, id", s["id"], c["id"])]
+            after = int(f["after"]) if f.get("after", "").isdigit() else 0
+            ids.insert(ids.index(after) + 1 if after in ids else 0, c["id"])
+            q("update cards set stage_id=?, moved=? where id=?", s["id"], time.time(), c["id"])
+            many("update cards set pos=? where id=?", [(n, i) for n, i in enumerate(ids, 1)])
+            return "", 204
+    abort(404)
 
 
 def plural(n):

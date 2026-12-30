@@ -1105,7 +1105,7 @@ def test_rates(fresh):
 
 def test_inbox(tel):
     page = web.get("/", **AUTH).text; part = lambda v: page[page.index(f'data-view="{v}"'):].split('<div data-view=')[0]
-    assert re.findall('data-tab="(.*?)"', page)[:3] == ["campaigns", "inbox", "leads"] and 'id="recent"' in part("inbox") and 'id="recent"' not in part("campaigns") and page.count('id="recent"') == 1
+    assert re.findall('data-tab="(.*?)"', page)[:4] == ["campaigns", "inbox", "opportunities", "leads"] and 'id="recent"' in part("inbox") and 'id="recent"' not in part("campaigns") and page.count('id="recent"') == 1
     box = lambda: web.get("/live", **AUTH).json["missed"]; a.q("delete from callbacks"); assert "No missed calls." in box()
     who = dict(From="+12125550111", To="+13055550101"); upload(); tw("/twiml/inbound", **who); assert "No missed calls." in box()        # may still be ringing
     a.q("update callbacks set at=at-60"); i = a.one("select max(id) i from leads where phone='+12125550111'")["i"]; x = box(); assert f'data-contact="{i}"' in x and "(212) 555-0111" in x and "(305) 555-0101" in x
@@ -1157,3 +1157,51 @@ def test_rings_during_a_session_and_pauses_it(rings, monkeypatch):
     a.q("update sessions set via='phone'"); assert "dialer" not in tw("/twiml/inbound?go=1", **WHO)
 
 def test_answer_without_a_session(rings): assert web.post("/callbacks/1/answer", **AUTH).json == {"resume": False}
+
+# ---------- opportunities ----------
+@pytest.fixture
+def opp(fresh):
+    for t in "pipelines stages cards".split(): a.q(f"delete from {t}")
+    a.q("delete from kv where k='pipe'")
+board = lambda p="": web.get("/opportunities" + (f"?p={p}" if p else ""), **AUTH).text
+def pipe(name="Sales", stages="New\nTalking\nWon"): post("/opportunities/new", name=name, stages=stages); return a.one("select max(id) i from pipelines")["i"]
+def stage(p, name): return a.one("select id from stages where pipeline_id=? and name=?", p, name)["id"]
+def where(p): return {s["name"]: [c["name"] for c in a.q("select name from cards where stage_id=? order by pos,id", s["id"])] for s in a.q("select * from stages where pipeline_id=? order by pos,id", p)}
+def opp_do(action, **k): r = web.post("/opportunities/" + action, data=k, **AUTH); return r.status_code
+PEOPLE = "phone,name,company,state\n2125550111,Ann,Lee Roofing,NY\n3055550122,Bob,,FL\n3055550133,Cy,,FL\n"
+def up(text=PEOPLE, **k): return web.post("/lists", data=dict(name="L", scrubbed="1", file=(io.BytesIO(text.encode()), "l.csv"), **k), follow_redirects=True, **AUTH).text
+
+def test_pipelines_and_stages_are_yours(opp):
+    assert "Make your first pipeline" in board() and "Not made" in post("/opportunities/new", name=" ", stages="A") and "at least one stage" in post("/opportunities/new", name="X", stages=" \n ")
+    p = pipe("Sales", "New\n  Meeting   booked \n\nNew\nWon <3"); assert list(where(p)) == ["New", "Meeting booked", "Won <3"] and "Won &lt;3" in board()
+    r = pipe("Recruiting", "Applied\nHired"); assert "<h2><span>Applied</span>" in board()                                    # a new one opens
+    assert "<h2><span>New</span>" in board(p) and "<h2><span>New</span>" in board()                                           # and it remembers which one you look at
+    assert opp_do("stage-add", id=p, name="Lost") == 204 and opp_do("stage-name", stage=stage(p, "New"), name="Fresh") == 204 and opp_do("stage-name", stage=stage(p, "Fresh"), name=" ") == 400
+    assert opp_do("stage-move", stage=stage(p, "Lost"), way="left") == 204 and list(where(p)) == ["Fresh", "Meeting booked", "Lost", "Won <3"] and opp_do("stage-move", stage=stage(p, "Fresh"), way="left") == 204 and list(where(p))[0] == "Fresh"
+    assert "Saved" in post("/opportunities/rename", id=p, name="Deals") and ">Deals</option>" in board() and "deleted" in post("/opportunities/delete", id=r) and "Recruiting" not in board() and opp_do("nonsense") in (400, 404)
+    assert web.get("/opportunities").status_code == 401
+
+def test_upload_into_a_pipeline(opp):
+    x = web.get("/", **AUTH).text; assert "first.</p>" in x and 'name="stage_id"' not in x; p, r = pipe(), pipe("Other")
+    assert "Put 3 contacts in Sales, under Talking." in up(stage_id=stage(p, "Talking")) and where(p) == {"New": [], "Talking": ["Ann", "Bob", "Cy"], "Won": []} and a.one("select count(*) n from leads")["n"] == 3 and not a.q("select 1 from cards where pipeline_id=?", r)
+    x = up(PEOPLE + "2125550144,Dee,,NY\n", stage_id=stage(p, "New")); assert "Put 1 contact in Sales, under New. 3 were already" in x and where(p)["New"] == ["Dee"] and where(p)["Talking"] == ["Ann", "Bob", "Cy"]
+    assert " Put " not in (x := up()) and "Added 3 leads" in x and " Put " not in up(stage_id="999"); ids = [l["id"] for l in a.q("select id from leads where name='Bob'")]
+    assert "Put 1 contact in Other, under Won" in post("/campaigns/pick", ids=",".join(map(str, ids)), campaign=f"s{stage(r, 'Won')}", do="add") and where(r)["Won"] == ["Bob"]             # the same person can be in more than one
+    b = board(p); assert "Lee Roofing" in b and "(212) 555-0111" in b and "Not called yet" in b; i = a.one("select max(id) i from leads where name='Bob'")["i"]; assert f'data-contact="{i}"' in b and "Sales: Talking, Other: Won" in web.get(f"/contacts/{i}", **AUTH).text
+    a.q("insert into calls(phone,outcome,at) values('+13055550122','interested',?)", time.time()); a.block("+13055550133"); b = board(p); assert "Interested. Called 1 time<" in b and "Do not call" in b
+
+def test_moving_cards(opp):
+    p, r = pipe(), pipe("Other"); up(stage_id=stage(p, "New")); c = {x["name"]: x["id"] for x in a.q("select id,name from cards")}; N, T = stage(p, "New"), stage(p, "Talking")
+    assert opp_do("move", card=c["Bob"], stage=T, after="") == 204 and where(p) == {"New": ["Ann", "Cy"], "Talking": ["Bob"], "Won": []}
+    opp_do("move", card=c["Cy"], stage=T, after=c["Bob"]); opp_do("move", card=c["Ann"], stage=T, after=c["Bob"]); assert where(p)["Talking"] == ["Bob", "Ann", "Cy"]; opp_do("move", card=c["Cy"], stage=T, after=""); assert where(p)["Talking"] == ["Cy", "Bob", "Ann"]
+    assert opp_do("move", card=c["Ann"], stage=stage(r, "New"), after="") == 400 and opp_do("move", card=999, stage=T) == 400 and opp_do("move", card=c["Ann"], stage=999) == 400 and where(p)["Talking"] == ["Cy", "Bob", "Ann"]
+    opp_do("move", card=c["Ann"], stage=N, after=""); assert opp_do("stage-delete", stage=T) == 204 and where(p) == {"New": ["Ann", "Cy", "Bob"], "Won": []}                 # a deleted stage never loses cards
+    opp_do("stage-delete", stage=N); assert where(p) == {"Won": ["Ann", "Cy", "Bob"]} and opp_do("stage-delete", stage=stage(p, "Won")) == 400
+    opp_do("remove", card=c["Cy"]); assert where(p)["Won"] == ["Ann", "Bob"] and a.one("select count(*) n from leads")["n"] == 3
+    post(f"/lists/{a.one('select max(id) i from lists')['i']}/delete"); b = board(p); assert "Ann" in b and "Lee Roofing" in b and "data-contact" not in b                  # cards outlive a deleted list
+    post("/opportunities/delete", id=p); assert not a.q("select 1 from cards where pipeline_id=?", p) and not a.q("select 1 from stages where pipeline_id=?", p)
+
+def test_long_stages_show_a_part_first(opp):
+    p = pipe(); up("phone,name\n" + "".join(f"21255502{i:02},P{i}\n" for i in range(70)), stage_id=stage(p, "New")); b = board(p); assert b.count('class="opcard"') == 50 and "Show all 70" in b
+    assert web.get(f"/opportunities?all={stage(p, 'New')}", **AUTH).text.count('class="opcard"') == 70
+

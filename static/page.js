@@ -10,7 +10,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'opportunities') loadOpps(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call || guests.length) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -455,6 +455,81 @@ $('dash').addEventListener('click', async e => {
   catch (x) { td.textContent = 'Could not load the history. Close it and try again.'; }
 });
 
+// ----- opportunities: your pipelines, as a board you can drag cards on -----
+let oppAsked = 0, oppAll = '';
+async function loadOpps(p) {       // keeps your place, and a panel you have open
+  const box = $('oppbox'), at = box.querySelector('.board')?.scrollLeft || 0, tall = Object.fromEntries([...box.querySelectorAll('.stage')].map(s => [s.dataset.stage, s.querySelector('.cards').scrollTop])), panel = box.querySelector('.opp:not([hidden])')?.id, mine = ++oppAsked;
+  if (p) oppAll = '';
+  try {
+    const r = current(await fetch('/opportunities?' + new URLSearchParams({ ...(p ? { p } : {}), all: oppAll }))); if (!r.ok) throw Error();
+    const h = await r.text(); if (mine !== oppAsked) return;
+    box.innerHTML = h; oppMenus(); if (panel === 'opedit' && !p) oppPanel(panel, true);
+    if (!p && box.querySelector('.board')) { box.querySelector('.board').scrollLeft = at; for (const s of box.querySelectorAll('.stage')) s.querySelector('.cards').scrollTop = tall[s.dataset.stage] || 0; }
+  } catch (e) { if (mine === oppAsked && !box.querySelector('.board')) box.textContent = 'Could not load this. Check your connection and open the page again.'; }
+}
+function oppMenus() {       // the pipeline choices under Leads keep up with your changes here
+  for (const [id, label, mark] of [['upst', '', ''], ['pc', 'Pipeline: ', 's']]) {
+    const x = $(id); if (!x) continue; const was = x.value;
+    x.querySelectorAll('optgroup').forEach(g => g.remove()); x.append($('oppopts').content.cloneNode(true));
+    for (const g of x.querySelectorAll('optgroup')) { g.label = label + g.label; for (const o of g.children) o.value = mark + o.value; }
+    x.value = was; if (x.selectedIndex < 0) x.selectedIndex = 0;
+  }
+}
+function oppPanel(id, open) {
+  for (const x of $('oppbox').querySelectorAll('.opp')) x.hidden = x.id !== id || !open;
+  for (const b of $('oppbox').querySelectorAll('[data-opp]')) b.setAttribute('aria-expanded', b.dataset.opp === id && open);
+}
+async function oppSend(what, data) {       // true if it was saved
+  let text = 'That was not saved. Check your connection and try again.';
+  try { const r = await fetch('/opportunities/' + what, { method: 'POST', body: new URLSearchParams(data) }); if (r.ok) return true; if (r.status === 400) text = await r.text(); } catch (e) {}
+  toast(text); return false;
+}
+const oppDo = async (what, data) => { const ok = await oppSend(what, data); await loadOpps(); return ok; };
+function oppCounts(from, to) { for (const [s, n] of [[from, -1], [to, 1]]) { const x = s.querySelector('h2 small'); x.textContent = +x.textContent + n; } }
+$('dash').addEventListener('click', async e => {
+  const x = e.target.closest('#oppbox button'); if (!x) return; const d = x.dataset;
+  if (d.opp) { const was = !$(d.opp).hidden; oppPanel(d.opp, !was); if (!was) $(d.opp).querySelector('input:not([type=hidden])')?.focus(); }
+  else if (d.stmove) { await oppDo('stage-move', { stage: d.stage, way: d.stmove }); $('oppbox').querySelector(`[data-stmove=${d.stmove}][data-stage="${d.stage}"]`)?.focus(); }
+  else if (d.stdel) { if (confirm(d.ask)) oppDo('stage-delete', { stage: d.stdel }); }
+  else if (x.id === 'stadd') { if (await oppDo('stage-add', { id: d.pipe, name: $('stnew').value })) $('stnew').focus(); }
+  else if ('cdel' in d) { if (confirm('Remove this card from the pipeline? The contact stays under Leads.')) oppDo('remove', { card: x.closest('.opcard').dataset.card }); }
+  else if (d.stall) { oppAll = d.stall; loadOpps(); }
+});
+$('dash').addEventListener('change', async e => {
+  const x = e.target;
+  if (x.id === 'pipepick') return loadOpps(x.value);
+  if (x.matches('.cmove')) return oppDo('move', { card: x.closest('.opcard').dataset.card, stage: x.value });
+  if (x.matches('.stname')) {
+    if (!(await oppSend('stage-name', { stage: x.dataset.stage, name: x.value }))) return void (x.value = x.dataset.was);
+    x.dataset.was = x.value; const h = document.querySelector(`.stage[data-stage="${x.dataset.stage}"] h2 span`); if (h) h.textContent = x.value;
+    for (const o of document.querySelectorAll(`.cmove option[value="${x.dataset.stage}"], #opls option[value="${x.dataset.stage}"], #upst option[value="${x.dataset.stage}"], #pc option[value="s${x.dataset.stage}"]`)) o.textContent = x.value;
+  }
+});
+$('dash').addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.matches('.stname')) e.target.blur(); if (e.target.id === 'stnew') $('stadd').click(); });
+// Dragging. A green line shows where the card will land.
+let lifted = null; const dropLine = document.createElement('div'); dropLine.className = 'drop';
+const dropEnd = () => { dropLine.remove(); document.querySelectorAll('.stage.over').forEach(s => s.classList.remove('over')); };
+$('dash').addEventListener('dragstart', e => {
+  const c = e.target.closest?.('.opcard'); if (!c) return;
+  lifted = c; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.querySelector('h3').textContent); requestAnimationFrame(() => c.classList.add('lift'));
+});
+$('dash').addEventListener('dragover', e => {
+  const b = lifted && e.target.closest?.('.board'); if (!b) return;
+  const r = b.getBoundingClientRect(); if (e.clientX > r.right - 60) b.scrollLeft += 14; else if (e.clientX < r.left + 60) b.scrollLeft -= 14;      // reach stages that are off the screen
+  const s = [...b.querySelectorAll('.stage')].find(x => { const q = x.getBoundingClientRect(); return e.clientX >= q.left - 6 && e.clientX <= q.right + 6; }); if (!s) return;        // anywhere above or below its cards counts
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move'; document.querySelectorAll('.stage.over').forEach(x => x !== s && x.classList.remove('over')); s.classList.add('over');
+  const next = [...s.querySelectorAll('.opcard:not(.lift)')].find(c => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }), list = s.querySelector('.cards');
+  if (next ? next.previousSibling !== dropLine : list.lastChild !== dropLine) list.insertBefore(dropLine, next || null);
+});
+$('dash').addEventListener('drop', async e => {
+  const s = lifted && dropLine.closest('.stage'), c = lifted; if (!s || !e.target.closest?.('.board')) return;
+  e.preventDefault();
+  let before = dropLine.previousElementSibling; if (before === c) before = c.previousElementSibling;
+  const from = c.closest('.stage'); dropLine.replaceWith(c); c.classList.remove('lift'); dropEnd(); if (from !== s) { oppCounts(from, s); c.querySelector('.cmove').value = s.dataset.stage; }
+  if (!(await oppSend('move', { card: c.dataset.card, stage: s.dataset.stage, after: before?.dataset.card || '' }))) loadOpps();
+});
+$('dash').addEventListener('dragend', () => { lifted?.classList.remove('lift'); lifted = null; dropEnd(); });
+
 // ----- phone numbers -----
 // After an update, a page that is still open runs the old code: say so.
 const pageV = document.currentScript?.dataset.v;
@@ -784,12 +859,12 @@ document.addEventListener('click', async e => {
 async function saveForm(e) {
   if (e.defaultPrevented || e.target.id === 'signout' || e.target.method === 'get') return;
   e.preventDefault();
-  const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], [data-view=inbox], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
+  const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], [data-view=inbox], [data-view=opportunities], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);

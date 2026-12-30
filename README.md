@@ -89,6 +89,11 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 5. Under **Clients**, create a **Web application** client with the redirect URI `PUBLIC_URL/google/callback`.
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the server.
 
+## Opportunities
+**Opportunities** holds your pipelines. A pipeline is a row of stages with any names you like, and each contact is a card. Drag a card to another stage, or use its three-dot menu, which also works on a phone. Click a name for the full profile. Make as many pipelines as you want and switch between them at the top. **Edit pipeline** renames, adds, moves and deletes stages. Cards in a deleted stage move to the one before it.
+
+**Upload contacts** adds a CSV file to a stage. The contacts also go under Leads, so they can be called. The upload form under Leads has the same choice, and you can tick contacts you already have and add them to a stage. A person is in each pipeline at most once, by phone number. Deleting a pipeline or a card never deletes the contact.
+
 ## Contacts
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 
