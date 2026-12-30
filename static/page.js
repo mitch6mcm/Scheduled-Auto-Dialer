@@ -8,9 +8,9 @@ function screen() {
   const tab = views.some(v => v.dataset.view === want) ? want : 'campaigns';
   for (const v of views) v.hidden = v.dataset.view !== tab;
   for (const a of document.querySelectorAll('nav a')) {
-    if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
+    if (a.dataset.tab === ({ numbers: 'settings', changes: 'opportunities' }[tab] || tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'opportunities') loadOpps(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'opportunities') loadOpps(); else if (tab === 'changes') loadChanges(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call || guests.length) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -463,7 +463,7 @@ async function loadOpps(p) {       // keeps your place, and a panel you have ope
   try {
     const r = current(await fetch('/opportunities?' + new URLSearchParams({ ...(p ? { p } : {}), all: oppAll }))); if (!r.ok) throw Error();
     const h = await r.text(); if (mine !== oppAsked) return;
-    box.innerHTML = h; oppMenus(); if (panel === 'opedit' && !p) oppPanel(panel, true);
+    if (box.last === h && box.querySelector('.board') && !p) return; box.innerHTML = box.last = h; oppMenus(); if (panel === 'opedit' && !p) oppPanel(panel, true);
     if (!p && box.querySelector('.board')) { box.querySelector('.board').scrollLeft = at; for (const s of box.querySelectorAll('.stage')) s.querySelector('.cards').scrollTop = tall[s.dataset.stage] || 0; }
   } catch (e) { if (mine === oppAsked && !box.querySelector('.board')) box.textContent = 'Could not load this. Check your connection and open the page again.'; }
 }
@@ -485,6 +485,11 @@ async function oppSend(what, data) {       // true if it was saved
   toast(text); return false;
 }
 const oppDo = async (what, data) => { const ok = await oppSend(what, data); await loadOpps(); return ok; };
+// Cards that move by themselves show up while you watch, but never while you are doing something on the board.
+setInterval(() => {
+  const box = $('oppbox'); if (document.hidden || box.closest('[hidden]') || lifted || box.querySelector('.opp:not([hidden]), .cmenu[open]') || box.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
+  loadOpps();
+}, 4000);
 function oppCounts(from, to) { for (const [s, n] of [[from, -1], [to, 1]]) { const x = s.querySelector('h2 small'); x.textContent = +x.textContent + n; } }
 $('dash').addEventListener('click', async e => {
   const x = e.target.closest('#oppbox button'); if (!x) return; const d = x.dataset;
@@ -525,10 +530,38 @@ $('dash').addEventListener('drop', async e => {
   const s = lifted && dropLine.closest('.stage'), c = lifted; if (!s || !e.target.closest?.('.board')) return;
   e.preventDefault();
   let before = dropLine.previousElementSibling; if (before === c) before = c.previousElementSibling;
-  const from = c.closest('.stage'); dropLine.replaceWith(c); c.classList.remove('lift'); dropEnd(); if (from !== s) { oppCounts(from, s); c.querySelector('.cmove').value = s.dataset.stage; }
+  $('oppbox').last = ''; const from = c.closest('.stage'); dropLine.replaceWith(c); c.classList.remove('lift'); dropEnd(); if (from !== s) { oppCounts(from, s); c.querySelector('.cmove').value = s.dataset.stage; }
   if (!(await oppSend('move', { card: c.dataset.card, stage: s.dataset.stage, after: before?.dataset.card || '' }))) loadOpps();
 });
 $('dash').addEventListener('dragend', () => { lifted?.classList.remove('lift'); lifted = null; dropEnd(); });
+
+// ----- automated pipeline changes -----
+async function loadChanges() { await fill('chgbox', '/opportunities/changes'); chgStages(); }
+function chgStages(from, to) {       // only the stages of the pipeline you picked
+  if (!$('chgp')) return;
+  const all = () => [...[...$('chgstages').content.querySelectorAll('optgroup')].find(g => g.label === $('chgp').value).children].map(o => o.cloneNode(true));
+  $('chgf').replaceChildren(new Option('Any stage', '0'), ...all()); $('chgt').replaceChildren(...all());
+  if (to) { $('chgf').value = from; $('chgt').value = to; } else if ($('chgt').options.length > 1) { $('chgf').selectedIndex = 1; $('chgt').selectedIndex = 1; }
+}
+$('dash').addEventListener('change', e => { if (e.target.id === 'chgp') chgStages(); });
+$('dash').addEventListener('submit', async e => {
+  if (e.target.id !== 'chgform') return; e.preventDefault(); e.stopImmediatePropagation();
+  const f = e.target, b = f.querySelector('.go'); b.disabled = true; let text = 'That was not saved. Check your connection and try again.';
+  try {
+    const r = await fetch('/opportunities/change-save', { method: 'POST', body: new URLSearchParams({ ...Object.fromEntries(new FormData(f)), id: f.dataset.id }) });
+    if (r.ok) { await loadChanges(); return toast('Saved.'); } if (r.status === 400) text = await r.text();
+  } catch (x) {}
+  b.disabled = false; $('chgbad').textContent = text; $('chgbad').hidden = false;
+}, true);
+$('dash').addEventListener('click', async e => {
+  const x = e.target.closest('#chgbox button'); if (!x) return; const d = x.dataset;
+  if (d.chgon) { await oppSend('change-toggle', { id: d.chgon }); await loadChanges(); document.querySelector(`[data-chgon="${d.chgon}"]`)?.focus(); }
+  else if (d.chgdel) { if (confirm('Delete this change?')) { await oppSend('change-delete', { id: d.chgdel }); loadChanges(); } }
+  else if (d.chgedit) {
+    const c = JSON.parse(d.chgedit), f = $('chgform'); f.dataset.id = c.id; $('chgo').value = c.outcome; $('chgp').value = c.pipeline; chgStages(c.from, c.to);
+    $('chgtitle').textContent = 'Edit change'; $('chgcancel').hidden = false; $('chgbad').hidden = true; f.closest('section').scrollIntoView({ block: 'center' }); $('chgo').focus();
+  } else if (x.id === 'chgcancel') loadChanges();
+});
 
 // ----- phone numbers -----
 // After an update, a page that is still open runs the old code: say so.
@@ -864,7 +897,7 @@ async function saveForm(e) {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox', 'chgbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);

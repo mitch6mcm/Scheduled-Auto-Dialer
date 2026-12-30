@@ -118,6 +118,8 @@ create table if not exists campaign_leads(campaign_id int, lead_id int, primary 
 create table if not exists pipelines(id integer primary key, name text, created real);
 create table if not exists stages(id integer primary key, pipeline_id int, name text, pos int);
 create table if not exists cards(id integer primary key, pipeline_id int, stage_id int, phone text, name text, company text, pos int, moved real, unique(pipeline_id, phone));
+create table if not exists rules(id integer primary key, outcome text, pipeline_id int, from_stage int default 0, to_stage int, enabled int default 1, unique(outcome, pipeline_id, from_stage));
+create table if not exists rule_moves(call_id int, pipeline_id int, was int, now int, primary key(call_id, pipeline_id));
 create table if not exists goals(at text primary key, dials int, cents int);
 create table if not exists goal_days(day text, at text, dials int, cents int, result text default '', made int default 0,
   pay text default '', error text default '', tried real default 0, ref text default '', primary key(day, at));
@@ -655,6 +657,11 @@ def is_machine(amd):
 def set_outcome(cid, outcome):
     c = one("select * from calls where id=?", cid)
     q("update calls set outcome=? where id=?", outcome, cid)
+    if outcome != c["outcome"]:
+        try:
+            move_cards(c, outcome)
+        except Exception:                       # a pipeline must never get in the way of dialing
+            log.exception("could not move a card")
     lead = one("select * from leads where id=?", c["lead_id"])
     if not lead or lead["status"] in ("dnc", "skipped"):
         return
@@ -2065,6 +2072,7 @@ def change_disposition(action):
             return back("Standard dispositions can be turned off, but not deleted.")
         set_kv("disp_own", json.dumps([x for x in json.loads(get_kv("disp_own")) if x["name"] != name]))
         set_kv("disp_off", json.dumps([x for x in off if x != name]))
+        q("delete from rules where outcome=?", name)
         return back(f"{label(name)} deleted. Past calls keep it.")
     if name == "do not call":
         return back("Do not call has to stay on, so you can always honor that request.")
@@ -3641,6 +3649,66 @@ def to_stage(stage_id, people):
     return f" Put {plural(len(new))} in {s['pipeline']}, under {s['name']}." + (f" {old} {'was' if old == 1 else 'were'} already in that pipeline and did not move." if old else "")
 
 
+def put_card(card_id, stage_id, after=0):
+    """Move a card into a stage: under the card `after`, or to the top."""
+    ids = [r["id"] for r in q("select id from cards where stage_id=? and id!=? order by pos, id", stage_id, card_id)]
+    ids.insert(ids.index(after) + 1 if after in ids else 0, card_id)
+    q("update cards set stage_id=?, moved=? where id=?", stage_id, time.time(), card_id)
+    many("update cards set pos=? where id=?", [(n, i) for n, i in enumerate(ids, 1)])
+
+
+def move_cards(call, outcome):
+    """Automated pipeline changes: a call just got this disposition. In each pipeline the person is in, at most one change applies.
+    If the same call had another disposition first, and that moved the card, the new one counts from where the card was before the call."""
+    with lock:
+        for c in q("select * from cards where phone=?", call["phone"]):
+            rules = {r["from_stage"]: r["to_stage"] for r in q("select * from rules where enabled=1 and outcome=? and pipeline_id=?", outcome, c["pipeline_id"])}
+            if not rules:
+                continue
+            old = one("select * from rule_moves where call_id=? and pipeline_id=?", call["id"], c["pipeline_id"])
+            start = old["was"] if old and old["now"] == c["stage_id"] else c["stage_id"]          # you may have dragged it since
+            to = rules.get(start) or rules.get(c["stage_id"]) or rules.get(0)          # 0: from any stage
+            if to and to != c["stage_id"]:
+                put_card(c["id"], to)
+            if to:
+                q("insert or replace into rule_moves values(?,?,?,?)", call["id"], c["pipeline_id"], start, to)
+
+
+def rule_choices():
+    """Dispositions that can move a card: yours that are on, and the ones RingAt sets by itself."""
+    return list(dict.fromkeys(results() + ["conversation", "answered", "voicemail", "no answer", "busy", "you skipped"]))
+
+
+@app.get("/opportunities/changes")
+def pipeline_changes():
+    pipes, names = pipelines(), {s["id"]: s["name"] for s in q("select id, name from stages")}
+    rows = [dict(r) | {"from": names.get(r["from_stage"], ""), "to": names.get(r["to_stage"], "")} for r in q("select r.*, p.name pipeline from rules r join pipelines p on p.id=r.pipeline_id order by p.id, r.id")]
+    picks = rule_choices()
+    return render_template("changes.html", pipes=pipes, rows=rows, picks=picks + [o for o in dict.fromkeys(r["outcome"] for r in rows) if o not in picks], auto=[n for n in picks if n in dict(AUTOMATIC) or n in ("voicemail", "no answer")], at=get_kv("pipe"))
+
+
+def change_rule(action, f):
+    num = lambda k: int(f[k]) if f.get(k, "").isdigit() else 0
+    old = one("select * from rules where id=?", num("id"))
+    if action in ("change-toggle", "change-delete"):
+        q("update rules set enabled=1-enabled where id=?" if action == "change-toggle" else "delete from rules where id=?", num("id"))
+        return "", 204
+    outcome, frm, to = f.get("outcome", ""), num("from"), one("select * from stages where id=? and pipeline_id=?", num("to"), num("pipeline"))
+    if outcome not in rule_choices() and not (old and old["outcome"] == outcome):
+        return "Pick a disposition.", 400
+    if not to or (frm and not one("select 1 from stages where id=? and pipeline_id=?", frm, num("pipeline"))):
+        return "Pick a pipeline, and the stages to move from and to.", 400
+    if frm == to["id"]:
+        return "Pick two different stages.", 400
+    if one("select 1 from rules where outcome=? and pipeline_id=? and from_stage=? and id!=?", outcome, num("pipeline"), frm, old["id"] if old else 0):
+        return f"You already have a change for {label(outcome)} from that stage. Edit that one instead.", 400
+    if old:
+        q("update rules set outcome=?, pipeline_id=?, from_stage=?, to_stage=? where id=?", outcome, num("pipeline"), frm, to["id"], old["id"])
+    else:
+        q("insert into rules(outcome,pipeline_id,from_stage,to_stage) values(?,?,?,?)", outcome, num("pipeline"), frm, to["id"])
+    return "", 204
+
+
 @app.get("/opportunities")
 def opportunities():
     pipes, want = pipelines(), request.args.get("p") or get_kv("pipe")
@@ -3657,7 +3725,7 @@ def opportunities():
                      (select outcome from calls where phone=c.phone and outcome!='failed' order by at desc, id desc limit 1) result,
                      (select 1 from dnc where phone=c.phone) blocked from cards c where c.stage_id=? order by c.pos, c.id limit ?""",
                   s["id"], -1 if request.args.get("all") == str(s["id"]) else CARDS_SHOWN)
-        board.append(dict(s) | {"total": total, "cards": cards})
+        board.append(dict(s) | {"total": total, "cards": cards, "used": bool(one("select 1 from rules where ? in (from_stage, to_stage)", s["id"]))})
     return render_template("opportunities.html", pipes=pipes, now=now, board=board, first=FIRST_STAGES)
 
 
@@ -3685,12 +3753,14 @@ def change_opportunities(action):
             q("update pipelines set name=? where id=?", name, p["id"])
             return back("Saved.")
         with lock:
-            for t in ("cards", "stages"):
+            for t in ("cards", "stages", "rules", "rule_moves"):
                 q(f"delete from {t} where pipeline_id=?", p["id"])
             q("delete from pipelines where id=?", p["id"])
         return back(f"{p['name']} is deleted. Its contacts are still under Leads.")
     # the rest is sent by the board itself, and answers with a message only when something is wrong
     with lock:
+        if action in ("change-save", "change-toggle", "change-delete"):
+            return change_rule(action, f)
         if action == "stage-add":
             p = one("select * from pipelines where id=?", f.get("id"))
             if not p or not name:
@@ -3723,17 +3793,13 @@ def change_opportunities(action):
             other = row[at - 1] if at else row[1]          # its cards go to the stage before it
             end = one("select coalesce(max(pos),0) n from cards where stage_id=?", other)["n"]
             q("update cards set stage_id=?, pos=pos+? where stage_id=?", other, end + 1, s["id"])
-            q("delete from stages where id=?", s["id"])
+            q("delete from stages where id=?", s["id"]); q("delete from rules where ? in (from_stage, to_stage)", s["id"])
             return "", 204
         if action == "move":
             c = one("select * from cards where id=? and pipeline_id=?", f.get("card"), s["pipeline_id"])
             if not c:
                 return "That card is not in this pipeline any more.", 400
-            ids = [r["id"] for r in q("select id from cards where stage_id=? and id!=? order by pos, id", s["id"], c["id"])]
-            after = int(f["after"]) if f.get("after", "").isdigit() else 0
-            ids.insert(ids.index(after) + 1 if after in ids else 0, c["id"])
-            q("update cards set stage_id=?, moved=? where id=?", s["id"], time.time(), c["id"])
-            many("update cards set pos=? where id=?", [(n, i) for n, i in enumerate(ids, 1)])
+            put_card(c["id"], s["id"], int(f["after"]) if f.get("after", "").isdigit() else 0)
             return "", 204
     abort(404)
 

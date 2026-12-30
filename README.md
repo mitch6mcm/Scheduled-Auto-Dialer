@@ -94,6 +94,8 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 
 **Upload contacts** adds a CSV file to a stage. The contacts also go under Leads, so they can be called. The upload form under Leads has the same choice, and you can tick contacts you already have and add them to a stage. A person is in each pipeline at most once, by phone number. Deleting a pipeline or a card never deletes the contact.
 
+**Automated pipeline changes**, beside the title, moves cards by themselves. Pick a disposition, a pipeline, and the stages to move from and to. It applies whenever a call gets that disposition, in Autopilot, in Manual, or when you change someone's latest call later. It only moves contacts already in that pipeline. If a call's disposition is changed, the last one decides: the card moves from where it was before the call.
+
 ## Contacts
 Under **Lead lists**, click a list name to see its contacts, or its **CSV file** to see the file you uploaded. **Open** shows the file itself in a new browser tab.
 

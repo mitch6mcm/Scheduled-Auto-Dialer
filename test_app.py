@@ -1161,7 +1161,7 @@ def test_answer_without_a_session(rings): assert web.post("/callbacks/1/answer",
 # ---------- opportunities ----------
 @pytest.fixture
 def opp(fresh):
-    for t in "pipelines stages cards".split(): a.q(f"delete from {t}")
+    for t in "pipelines stages cards rules rule_moves".split(): a.q(f"delete from {t}")
     a.q("delete from kv where k='pipe'")
 board = lambda p="": web.get("/opportunities" + (f"?p={p}" if p else ""), **AUTH).text
 def pipe(name="Sales", stages="New\nTalking\nWon"): post("/opportunities/new", name=name, stages=stages); return a.one("select max(id) i from pipelines")["i"]
@@ -1204,4 +1204,40 @@ def test_moving_cards(opp):
 def test_long_stages_show_a_part_first(opp):
     p = pipe(); up("phone,name\n" + "".join(f"21255502{i:02},P{i}\n" for i in range(70)), stage_id=stage(p, "New")); b = board(p); assert b.count('class="opcard"') == 50 and "Show all 70" in b
     assert web.get(f"/opportunities?all={stage(p, 'New')}", **AUTH).text.count('class="opcard"') == 70
+
+# ---------- automated pipeline changes ----------
+def rule(p, outcome, frm, to, **k): r = web.post("/opportunities/change-save", data={"outcome": outcome, "pipeline": p, "from": stage(p, frm) if frm else 0, "to": stage(p, to)} | k, **AUTH); return r.status_code, r.get_data(as_text=True)
+changes = lambda: web.get("/opportunities/changes", **AUTH).text
+def ring(phone="+12125550111", outcome="dialing"): return a.q("insert into calls(lead_id,phone,outcome,at) values((select max(id) from leads where phone=?),?,?,?)", phone, phone, outcome, time.time())
+
+def test_changes_are_set_up_with_your_own_words(opp):
+    assert "Make a pipeline in" in changes(); p, r = pipe(), pipe("Hiring", "Applied\nHired"); disp(name="Booked demo", then="done"); x = changes()
+    assert "Booked demo</option>" in x and "Conversation (set by RingAt)" in x and "None yet" in x and 'href="#changes">Automated pipeline changes</a>' in web.get("/", **AUTH).text
+    assert rule(p, "Booked demo", "New", "Won")[0] == 204 and rule(p, "Booked demo", "New", "Talking") == (400, "You already have a change for Booked demo from that stage. Edit that one instead.") and rule(p, "Booked demo", None, "Talking")[0] == 204
+    assert "two different" in rule(p, "interested", "New", "New")[1] and rule(p, "nonsense", "New", "Won")[0] == 400 and rule(p, "interested", "New", "Won", pipeline=r)[0] == 400 and opp_do("change-save", outcome="interested", pipeline=p) == 400
+    i = a.one("select min(id) i from rules")["i"]; assert rule(p, "interested", "Talking", "Won", id=i)[0] == 204 and a.one("select count(*) n from rules")["n"] == 2; x = changes(); assert "move from <b>any stage</b> to <b>Talking</b>" in x and "move from <b>Talking</b> to <b>Won</b>" in x
+    opp_do("change-toggle", id=i); assert 'aria-checked="false"' in changes(); post("/dispositions/delete", name="Booked demo"); assert "Booked demo" not in changes()
+    opp_do("stage-delete", stage=stage(p, "Talking")); assert "None yet" in changes(); rule(r, "voicemail", "Applied", "Hired"); post("/opportunities/delete", id=r); assert not a.q("select 1 from rules")
+    assert web.get("/opportunities/changes").status_code == 401
+
+def test_a_disposition_moves_the_card(opp):
+    p, r = pipe(), pipe("Hiring", "Applied\nHired"); up(stage_id=stage(p, "New")); a.to_stage(stage(r, "Applied"), [("+12125550111", "Ann", "")]); rule(p, "interested", "New", "Won"); rule(r, "interested", None, "Hired")
+    a.mark(a.one("select * from calls where id=?", ring()), "interested"); assert where(p) == {"New": ["Bob", "Cy"], "Talking": [], "Won": ["Ann"]} and where(r) == {"Applied": [], "Hired": ["Ann"]}            # each pipeline by its own change
+    a.mark(a.one("select * from calls where id=?", ring("+13055550122")), "not interested"); assert where(p)["New"] == ["Bob", "Cy"]
+    a.q("update rules set enabled=0"); a.mark(a.one("select * from calls where id=?", ring("+13055550122")), "interested"); assert where(p)["New"] == ["Bob", "Cy"]; a.q("update rules set enabled=1")
+    a.mark(a.one("select * from calls where id=?", ring("+19175550100")), "interested")                                                                 # not in any pipeline: nothing happens
+    i = a.one("select max(id) i from calls where phone='+13055550122'")["i"]; web.post(f"/calls/{i}/change", data={"result": "not interested"}, **AUTH); web.post(f"/calls/{i}/change", data={"result": "interested"}, **AUTH); assert where(p)["Won"] == ["Bob", "Ann"]       # changed later, in the contact's history
+
+def test_the_last_disposition_of_a_call_decides(opp):
+    p = pipe("Sales", "New\nVM 1\nVM 2\nTalked\nWon"); up(stage_id=stage(p, "New")); rule(p, "conversation", None, "Talked"); rule(p, "interested", "New", "Won"); rule(p, "voicemail", "New", "VM 1"); rule(p, "voicemail", "VM 1", "VM 2")
+    c = ring(); a.finish_call(c, "completed", 90); assert where(p)["Talked"] == ["Ann"]; a.mark(a.one("select * from calls where id=?", c), "interested"); assert where(p)["Won"] == ["Ann"] and not where(p)["Talked"]            # Autopilot said conversation, then you said interested
+    B = "+13055550122"; c = ring(B); a.q("update calls set amd='machine_start' where id=?", c); a.finish_call(c, "completed", 5); a.finish_call(c, "completed", 5); assert where(p)["VM 1"] == ["Bob"]
+    row = lambda: a.one("select * from calls where id=?", c); a.mark(row(), "voicemail"); assert where(p)["VM 1"] == ["Bob"]; a.mark(row(), "busy"); a.mark(row(), "voicemail"); assert where(p)["VM 1"] == ["Bob"]           # one call is one step
+    c = ring(B); a.q("update calls set amd='machine_start' where id=?", c); a.finish_call(c, "completed", 5); assert where(p)["VM 2"] == ["Bob"]                               # the next voicemail is the next step
+    k = {x["name"]: x["id"] for x in a.q("select id,name from cards")}; opp_do("move", card=k["Bob"], stage=stage(p, "New"), after=""); a.mark(row(), "interested"); assert where(p)["Won"] == ["Bob", "Ann"]                           # you dragged it since: from where it is now
+
+def test_a_broken_change_never_stops_dialing(opp, monkeypatch):
+    p = pipe(); up(stage_id=stage(p, "New")); rule(p, "no answer", "New", "Talking"); assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); after(s, DialCallStatus="no-answer"); assert where(p)["Talking"] == ["Ann"]     # a real session
+    def boom(*x): raise RuntimeError("x")
+    monkeypatch.setattr(a, "move_cards", boom); nxt(s); after(s, DialCallStatus="no-answer"); assert last()["outcome"] == "no answer" and "Dial" in nxt(s)
 
