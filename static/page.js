@@ -407,6 +407,39 @@ if (hasHeadset) {
   });
 }
 
+// ----- uploading leads: choose the columns first -----
+let cpForm = null, cpList = [];
+const cpOff = () => { try { return JSON.parse(saved('cols-off') || '[]'); } catch (e) { return []; } };        // what you left out last time starts unticked
+function cpShow() { const n = $('cpl').querySelectorAll('input:checked').length; $('cpgo').textContent = `Upload ${n} column${n === 1 ? '' : 's'}`; }
+$('dash').addEventListener('submit', async e => {
+  const f = e.target; if (!f.action.endsWith('/lists') || !f.elements.file) return;
+  e.preventDefault(); e.stopImmediatePropagation(); const b = f.querySelector('.go'); b.disabled = true;
+  try {
+    const d = new FormData(); d.append('file', f.elements.file.files[0]);
+    const r = await fetch('/lists/columns', { method: 'POST', body: d }); if (!r.ok) throw Error(); const x = await r.json(); if (x.error) return toast(x.error);
+    cpForm = f; cpList = x.columns; const off = cpOff();
+    $('cpn').textContent = `${x.file}: ${x.people.toLocaleString()} contact${x.people === 1 ? '' : 's'}, ${cpList.length} columns.`; $('cpbad').hidden = true;
+    $('cpl').replaceChildren(...cpList.map(c => {
+      const li = document.createElement('li'), l = document.createElement('label'), i = document.createElement('input'), s = document.createElement('span'), t = document.createElement('b'), u = document.createElement('small');
+      l.className = 'in'; i.type = 'checkbox'; i.dataset.n = c.n; i.checked = c.phone || !off.includes(c.name.toLowerCase()); i.disabled = c.phone; t.textContent = c.name;
+      u.textContent = [c.example ? 'Example: ' + c.example : 'Empty', c.phone ? c.use + ', always included' : c.use].filter(Boolean).join('. '); s.append(t, document.createElement('br'), u); l.append(i, s); li.append(l); return li;
+    }));
+    cpShow(); $('colpick').showModal(); $('cpl').scrollTop = 0;
+  } catch (x) { toast('Could not read that file. Check your connection and try again.'); }
+  finally { b.disabled = false; }
+}, true);
+$('cpl').addEventListener('change', cpShow);
+$('colpick').addEventListener('click', async e => {
+  if (e.target.id === 'cpx') return $('colpick').close();
+  if ('cpall' in e.target.dataset) { for (const i of $('cpl').querySelectorAll('input:not(:disabled)')) i.checked = !!e.target.dataset.cpall; return cpShow(); }
+  if (e.target.id !== 'cpgo') return;
+  const on = [...$('cpl').querySelectorAll('input:checked')].map(i => +i.dataset.n), here = cpList.map(c => c.name.toLowerCase());
+  saved('cols-off', JSON.stringify([...cpOff().filter(n => !here.includes(n)), ...cpList.filter(c => !on.includes(c.n)).map(c => c.name.toLowerCase())].slice(-300)));
+  if (!cpForm?.isConnected) return $('colpick').close();
+  let x = cpForm.querySelector('[name=cols]'); if (!x) { x = document.createElement('input'); x.type = 'hidden'; x.name = 'cols'; cpForm.append(x); } x.value = on.join(',');
+  e.target.disabled = true; const f = cpForm; await saveForm({ target: f, preventDefault() {} }); e.target.disabled = false; $('colpick').close();
+});
+
 // ----- contacts -----
 const picks = new Set();        // ticked contacts, kept while you search and change pages
 function showPicks() {

@@ -3445,6 +3445,37 @@ def fill_companies():
     set_kv("companies_filled", "1")
 
 
+def read_leads(raw):
+    """(rows from the column names on, which column is which, what is wrong with the file or '')."""
+    try:
+        rows = from_headings(parse_csv(raw))
+    except csv.Error:
+        rows = []
+    if len(rows) < 2:
+        return rows, {}, "That file has no leads in it. Save it as CSV and try again."
+    col = find_columns(rows[0])
+    return rows, col, "" if col["phone"] is not None else "No phone column found. The first row needs the column names, and one of them has to be Phone."
+
+
+COLUMN_USE = {"phone": "The number to call", "name": "Shown while you call", "first": "Shown while you call", "last": "Shown while you call", "company": "Shown while you call",
+              "state": "Sets the right calling hours", "consent": "Lets RingAt call cell phones"}
+
+
+@app.post("/lists/columns")
+def list_columns():
+    """The columns of a file, to choose from before anything is saved."""
+    f = request.files.get("file")
+    rows, col, why = read_leads(f.read()) if f else ([], {}, "Choose a CSV file first.")
+    if why:
+        return {"error": why}
+    use, out = {at: k for k, at in col.items() if at is not None}, []
+    for n, h in enumerate(rows[0]):
+        example = next((r[n].strip() for r in rows[1:] if n < len(r) and r[n].strip()), "")
+        if h.strip() or example:
+            out.append(dict(n=n, name=h.strip() or f"Column {letters(n)}, no title", example=example[:80], use=COLUMN_USE.get(use.get(n), ""), phone=n == col["phone"]))
+    return {"columns": out, "people": sum(any(x.strip() for x in r) for r in rows[1:]), "file": os.path.basename(f.filename or "")[:80]}
+
+
 @app.post("/lists")
 def add_list():
     f = request.files.get("file")
@@ -3453,15 +3484,19 @@ def add_list():
     if not request.form.get("scrubbed"):
         return back("Please confirm the Do Not Call check before uploading.")
     raw = f.read()
-    try:
-        rows = from_headings(parse_csv(raw))
-    except csv.Error:
-        rows = []
-    if len(rows) < 2:
-        return back("That file has no leads in it. Save it as CSV and try again.")
-    col = find_columns(rows[0])
-    if col["phone"] is None:
-        return back("No phone column found. The first row needs the column names, and one of them has to be Phone.")
+    rows, col, why = read_leads(raw)
+    if why:
+        return back(why)
+    if "cols" in request.form:                 # only the columns you ticked are kept, in the saved file too
+        keep = sorted({int(x) for x in request.form["cols"].split(",") if x.isdigit() and int(x) < len(rows[0])})
+        if col["phone"] not in keep:
+            return back("Not uploaded. Keep the phone column, so RingAt has a number to call.")
+        if len(keep) < len(rows[0]):
+            rows = [[r[n] if n < len(r) else "" for n in keep] for r in rows]
+            out = io.StringIO()
+            csv.writer(out).writerows(rows)
+            raw = out.getvalue().encode()
+        col = {k: keep.index(at) if at in keep else None for k, at in col.items()}
     with lock:
         lid = q("insert into lists(name,created) values(?,?)", request.form.get("name", "").strip() or f.filename, time.time())
         q("insert or replace into list_files values(?,?,?)", lid, os.path.basename(f.filename.replace("\\", "/"))[:120], raw)
