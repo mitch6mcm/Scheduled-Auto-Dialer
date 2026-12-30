@@ -21,10 +21,10 @@ addEventListener('hashchange', () => {
 });
 
 // ----- headset -----
-function banner() {   // the dot beside Settings: only shown when the audio needs you
+function banner() {   // read out by screen readers beside Settings
   if (!hasHeadset) return;
   const t = ready ? 'connected' : needClick ? 'needs one click' : connecting ? 'connecting' : 'not connected';
-  $('dot').className = ready ? 'ok' : ''; $('dott').textContent = 'audio ' + t; $('dot').title = 'Audio ' + t;
+  $('dott').textContent = 'audio ' + t;
 }
 const saved = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
 // Browsers can block sound on a page nobody has clicked yet. Never report ready until calls can really be heard.
