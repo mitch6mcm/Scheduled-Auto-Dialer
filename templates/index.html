@@ -18,7 +18,7 @@
 {% include 'style.html' %}<header><nav aria-label="Main"><b><a id="home" href="/" title="Refresh and go to Campaigns"><img src="/static/logo.svg" alt="" width="30" height="30">RingAt</a></b><a href="#" data-tab="campaigns">Campaigns</a><a href="#inbox" data-tab="inbox">Inbox</a><a href="#leads" data-tab="leads">Leads</a><a href="#reports" data-tab="reports">Reporting</a><a href="#settings" data-tab="settings">Settings{% if computer %}<span id="dott" class="sr">audio not connected</span>{% endif %}</a></nav></header>
 <main id="dash"><section id="oops" class="warn" role="alert" hidden></section>
 {% for m in get_flashed_messages() %}<section class="note" role="status">{{ m }}</section>{% endfor %}
-{% if problems %}<section class="warn"><h2>Setup is not finished</h2><p>Add these settings on your server: {{ problems|join(', ') }}</p></section>{% endif %}
+{% if problems %}<section class="warn"><h2>Setup is not finished</h2>{% if customer %}<p><a href="#numbers">Buy a phone number</a> to call from. It is taken from your wallet.</p>{% else %}<p>Add these settings on your server: {{ problems|join(', ') }}</p>{% endif %}</section>{% endif %}
 <div data-view="campaigns"><h1>Campaigns</h1>
 <div id="goals">{% include 'goals.html' %}</div>
 {% if computer %}<section id="state" hidden></section>{% endif %}
@@ -102,7 +102,9 @@
 <button class="go">Save settings</button></form>
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form>
 <h2 class="part" id="payments">Payments</h2>
-<div id="paybox"><section><p>Loading payments.</p></section></div></div>
+<div id="paybox"><section><p>Loading payments.</p></section></div>
+{% if customer %}<form method="post" action="/logout" id="signout"><button>Sign out</button></form>{% else %}<h2 class="part">Customers</h2>
+<div id="custbox"><section><p>Loading.</p></section></div>{% endif %}</div>
 </main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}
 <div id="callers"></div><template id="callertpl"><dialog class="caller" aria-label="Someone is calling"><p class="rstate" role="status"></p><div class="rwho"><h2>Someone is calling</h2></div><p class="rhint" hidden></p><div class="row"><button type="button" class="go ranswer">Answer</button><button type="button" class="stop rdecline">Decline</button><button type="button" class="rmute" aria-pressed="false">Mute</button><button type="button" class="stop rhang">Hang up</button></div></dialog></template>{% endif %}
 <dialog id="newcamp" aria-labelledby="nctitle"><div class="row between"><h2 id="nctitle"></h2><button type="button" id="ncx">Cancel</button></div><p class="wat" id="ncat"></p><p id="ncsay" role="status" hidden></p>
