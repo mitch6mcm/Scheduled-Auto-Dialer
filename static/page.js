@@ -663,7 +663,11 @@ async function loadCal(move) {        // move: another day or view, so start at 
 }
 setInterval(() => { if (!document.hidden && !$('calbox').closest('[hidden]') && !$('taskbox').open && !$('calbox').querySelector('button:focus-visible')) loadCal(); }, 60000);        // moves the line for now
 function openTask(t) {
-  const f = $('tkf'), m = $('tkm'); f.reset(); f.dataset.id = t.id || ''; $('tkt').textContent = t.id ? 'Task' : 'New task'; $('tkbad').hidden = true; $('tkdel').hidden = !t.id; $('tkdone').closest('label').hidden = !t.id;
+  const f = $('tkf'), m = $('tkm'), read = t.id && t.edit === 0; f.reset(); f.dataset.id = t.id || ''; f.dataset.kind = t.kind || ''; f.dataset.cal = t.cal || '';
+  f.dataset.uid = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');          // so a second try can not make a second event
+  for (const x of [$('tkn'), $('tko'), $('tkdone'), $('tkdel'), f.querySelector('.go')]) x.disabled = !!read; $('tkwhen').disabled = !!read || !!t.span; for (const x of f.querySelectorAll('.tktime')) x.hidden = t.kind === 'todo';
+  const say = read ? 'This one can only be changed in Google Calendar, because it has guests or belongs to someone else.' : t.span ? 'This goes over more than one day. Change its days in Google Calendar.' : t.again ? 'This repeats. What you change here is only for this day.' : t.kind === 'todo' ? 'From Google Tasks. Google does not tell RingAt the time of a task, only the day.' : '';
+  $('tksay').textContent = say; $('tksay').hidden = !say; $('tklink').hidden = !/^https:\/\//.test(t.link || ''); if (!$('tklink').hidden) $('tklink').firstChild.href = t.link; $('tkt').textContent = t.id ? 'Task' : 'New task'; $('tkbad').hidden = true; $('tkdel').hidden = !t.id; $('tkdone').closest('label').hidden = !t.id;
   $('tkn').value = t.title || ''; $('tkd').value = t.day; $('tka').value = t.at || ''; $('tko').value = t.note || ''; $('tkdone').checked = !!t.done;
   m.querySelector('[data-own]')?.remove(); if (![...m.options].some(o => +o.value === (t.mins || 30))) { const o = new Option(t.mins + ' minutes', t.mins); o.dataset.own = 1; m.add(o); } m.value = t.mins || 30;
   $('taskbox').showModal(); if (!t.id) $('tkn').focus();
@@ -671,7 +675,8 @@ function openTask(t) {
 $('dash').addEventListener('click', e => {
   if (!e.target.closest('#calbox')) return; const b = e.target.closest('button, a'), d = b?.dataset;
   if (b) {
-    if (d.calview) { cal.view = d.calview; saved('cal', cal.view); loadCal(true); } else if (d.calat) { cal.at = d.calat; loadCal(true); } else if (d.calday) { cal.view = 'day'; saved('cal', 'day'); cal.at = d.calday; loadCal(true); }
+    if ('caloff' in d) { if (confirm('Disconnect Google Calendar? Your tasks stay in Google, and stop showing in RingAt.')) calSend('disconnect', {}); }
+    else if (d.calview) { cal.view = d.calview; saved('cal', cal.view); loadCal(true); } else if (d.calat) { cal.at = d.calat; loadCal(true); } else if (d.calday) { cal.view = 'day'; saved('cal', 'day'); cal.at = d.calday; loadCal(true); }
     else if (d.caladd) openTask({ day: d.caladd }); else if (d.task) openTask(JSON.parse(d.task));
     return;
   }
@@ -682,11 +687,12 @@ $('dash').addEventListener('click', e => {
 async function calSend(what, data) {
   let text = 'That was not saved. Check your connection and try again.';
   try { const r = await fetch('/calendar/' + what, { method: 'POST', body: new URLSearchParams(data) }); if (r.ok) { $('taskbox').close(); return loadCal(); } if (r.status === 400) text = await r.text(); } catch (e) {}
-  $('tkbad').textContent = text; $('tkbad').hidden = false;
+  if (!$('taskbox').open) return toast(text); $('tkbad').textContent = text; $('tkbad').hidden = false;
 }
-$('tkf').addEventListener('submit', async e => { e.preventDefault(); const f = e.target, b = f.querySelector('.go'); b.disabled = true; await calSend('save', { ...Object.fromEntries(new FormData(f)), id: f.dataset.id }); b.disabled = false; });
+addEventListener('focus', () => { if (!$('calbox').closest('[hidden]') && !$('taskbox').open) loadCal(); });       // back from Google
+$('tkf').addEventListener('submit', async e => { e.preventDefault(); const f = e.target, b = f.querySelector('.go'); b.disabled = true; await calSend('save', { ...Object.fromEntries(new FormData(f)), ...f.dataset, day: $('tkd').value, at: $('tka').value, mins: $('tkm').value }); b.disabled = false; });
 $('tkx').addEventListener('click', () => $('taskbox').close());
-$('tkdel').addEventListener('click', () => { if (confirm('Delete this task?')) calSend('delete', { id: $('tkf').dataset.id }); });
+$('tkdel').addEventListener('click', () => { if (confirm('Delete this task?')) calSend('delete', { ...$('tkf').dataset }); });
 
 // ----- automated pipeline changes -----
 async function loadChanges() { await fill('chgbox', '/opportunities/changes'); chgStages(); }

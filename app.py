@@ -1,7 +1,8 @@
 """Scheduled hands-free dialer. Your phone call is the "parent"; each lead is dialed onto it,
 one at a time, so a lead can only ever be ringing while you are on the line.
 Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
-import csv, functools, hashlib, hmac, io, json, logging, os, re, smtplib, sqlite3, sys, threading, time
+import csv, functools, hashlib, hmac, io, json, logging, os, re, smtplib, sqlite3, sys, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date as Date, datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlparse
@@ -902,6 +903,8 @@ def run_scheduler():
             check_goals()
             if n % 6 == 0 and donations_due():
                 threading.Thread(target=send_donations, daemon=True).start()
+            if n % 12 == 6 and get_kv("gc_refresh"):
+                threading.Thread(target=calendar_sync, daemon=True).start()
             if n % 6 == 0 and sheet_due():
                 threading.Thread(target=daily_sheet, daemon=True).start()     # Google can be slow: never hold up dialing
         except Exception:
@@ -1119,17 +1122,19 @@ class SheetError(Exception):
     pass
 
 
-def google(method, url, token=None, **k):
+def google(method, url, token=None, who="gs", **k):
     try:
         r = requests.request(method, url, timeout=15, headers={"Authorization": f"Bearer {token}"} if token else {}, **k)
         body = r.json() if r.content else {}
     except (requests.RequestException, ValueError):
-        raise SheetError("Google did not answer. RingAt will try again.")
+        raise SheetError("Google did not answer. RingAt will try again." if who == "gs" else "Google did not answer. Try again in a moment.")
     if r.ok:
         return body
     err = body.get("error")
     if err == "invalid_grant":
-        set_kv("gs_refresh", "")
+        set_kv(who + "_refresh", "")
+        if who == "gc":
+            raise SheetError("Google ended the connection. Click Connect Google Calendar to turn it back on.")
         raise SheetError("Google ended the connection. Click Reconnect in Reporting, under Google Sheet.")
     e = SheetError("Google said: " + (err.get("message", "") if isinstance(err, dict) else f"{err} {body.get('error_description', '')}").strip())
     e.status = r.status_code
@@ -1532,6 +1537,8 @@ def google_connect():
 
 @app.get("/google/callback")
 def google_back():
+    if (request.args.get("state") or "").startswith("cal"):
+        return calendar_back()
     state, done = get_kv("gs_state"), lambda ok, text, title=None: render_template("gdone.html", ok=ok, text=text, title=title)
     set_kv("gs_state", "")
     if not state or not hmac.compare_digest(state.encode(), request.args.get("state", "").encode()):
@@ -1638,7 +1645,8 @@ def google_action(action):
         return back("Saved.")
     if action == "disconnect":
         try:
-            requests.post("https://oauth2.googleapis.com/revoke", data={"token": get_kv("gs_refresh")}, timeout=10)
+            if not get_kv("gc_refresh"):       # ending one would end both, because Google ends everything RingAt was allowed
+                requests.post("https://oauth2.googleapis.com/revoke", data={"token": get_kv("gs_refresh")}, timeout=10)
         except requests.RequestException:
             log.warning("Google did not confirm the disconnect")
         for k in ("gs_refresh", "gs_error", "gs_last"):
@@ -3948,6 +3956,287 @@ def calendar_items(first, last):
     return out
 
 
+# ---------- Google Calendar: while it is connected, Google keeps the tasks and RingAt shows and changes them there ----------
+GC = "https://www.googleapis.com/calendar/v3"
+GT = "https://tasks.googleapis.com/tasks/v1"
+GC_SCOPES = ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/tasks"]
+gc_pass, gc_seen, gc_lock = {"token": "", "until": 0, "for": ""}, {}, threading.RLock()
+
+
+def gc_on():
+    return bool(GOOGLE_ID and get_kv("gc_refresh"))
+
+
+def gc_token():
+    r = get_kv("gc_refresh")
+    if not r:
+        raise SheetError("Google Calendar is not connected.")
+    if gc_pass["for"] != r or gc_pass["until"] < time.time():
+        t = google("POST", "https://oauth2.googleapis.com/token", who="gc", data=dict(client_id=GOOGLE_ID, client_secret=GOOGLE_SECRET, refresh_token=r, grant_type="refresh_token"))
+        gc_pass.update({"token": t["access_token"], "until": time.time() + int(t.get("expires_in", 3600)) - 120, "for": r})
+    return gc_pass["token"]
+
+
+def gc(method, path, **k):
+    return google(method, path if path.startswith("https:") else GC + path, gc_token(), who="gc", **k)
+
+
+def gc_pages(path, params, most=8):
+    out, page = [], None
+    for _ in range(most):
+        r = gc("GET", path, params=params | ({"pageToken": page} if page else {}))
+        out += r.get("items", [])
+        page = r.get("nextPageToken")
+        if not page:
+            break
+    return out
+
+
+def event_path(cal, i=""):
+    return f"/calendars/{quote(cal, safe='')}/events" + (f"/{quote(i, safe='')}" if i else "")
+
+
+def from_event(ev, cal, first, last):
+    """[(day, item)] for one Google event: one for each day it is on."""
+    a, b, mine = ev.get("start") or {}, ev.get("end") or {}, ZoneInfo(DEFAULT_TZ)
+    day = lambda v: datetime.strptime(v, "%Y-%m-%d").date()
+    if a.get("date"):
+        d1, d2 = day(a["date"]), max(day(a["date"]), day(b.get("date") or a["date"]) - timedelta(days=1))
+        parts = [(d1 + timedelta(days=n), "", 30) for n in range((d2 - d1).days + 1)] if (d2 - d1).days < 3700 else []
+    elif a.get("dateTime"):
+        s, t = (datetime.fromisoformat(x["dateTime"].replace("Z", "+00:00")).astimezone(mine).replace(tzinfo=None) for x in (a, b if b.get("dateTime") else a))
+        parts, d = [], s.date()
+        while d <= t.date() and len(parts) < 3700:
+            lo, hi = max(s, datetime(d.year, d.month, d.day)), min(t, datetime(d.year, d.month, d.day) + timedelta(days=1))
+            if hi > lo or d == s.date():
+                parts.append((d, f"{lo:%H:%M}", max(5, round((hi - lo).total_seconds() / 60))))
+            d += timedelta(days=1)
+    else:
+        return []
+    me = ev.get("organizer", {}).get("self", True)
+    edit = cal.get("accessRole") in ("owner", "writer") and me and not [x for x in ev.get("attendees", []) if not x.get("self")] and ev.get("eventType", "default") == "default" and not ev.get("locked")
+    item = dict(kind="event", id=ev["id"], cal=cal["id"], title=ev.get("summary") or "(No title)", note=ev.get("description") or "", done=int(((ev.get("extendedProperties") or {}).get("private") or {}).get("ringat_done") == "1"),
+                edit=int(bool(edit)), span=int(len(parts) > 1), again=int(bool(ev.get("recurringEventId"))), link=ev.get("htmlLink", ""), calname=cal.get("summary", ""), color=cal.get("backgroundColor", ""))
+    return [(d, item | {"day": d.isoformat(), "at": at, "mins": m}) for d, at, m in parts if first <= d <= last]
+
+
+def google_items(first, last):
+    """[(day, item)] from every calendar that is ticked in Google Calendar, and Google Tasks. Kept for a few seconds, because the page asks often."""
+    key = (first, last, DEFAULT_TZ, get_kv("gc_refresh"))
+    if key in gc_seen and gc_seen[key][0] > time.time() - 25:
+        return gc_seen[key][1]
+    cals = [c for c in gc_pages("/users/me/calendarList", {"maxResults": 250}) if c.get("selected") or c.get("primary")]
+    zone = ZoneInfo(DEFAULT_TZ)
+    lo, hi = datetime(first.year, first.month, first.day, tzinfo=zone).isoformat(), datetime(last.year, last.month, last.day, tzinfo=zone).replace(hour=23, minute=59, second=59).isoformat()
+
+    def events(c):
+        try:
+            return gc_pages(event_path(c["id"]), {"timeMin": lo, "timeMax": hi, "singleEvents": "true", "orderBy": "startTime", "maxResults": 250})
+        except SheetError as e:
+            if c.get("primary") or getattr(e, "status", 0) not in (403, 404):       # a calendar you follow may be gone. Yours must work
+                raise
+            return []
+
+    def todos():
+        """Google Tasks. Google only tells other apps the day, never the time."""
+        try:
+            out = []
+            for l in gc_pages(GT + "/users/@me/lists", {"maxResults": 100}):
+                for t in gc_pages(f"{GT}/lists/{quote(l['id'], safe='')}/tasks", {"dueMin": f"{first}T00:00:00Z", "dueMax": f"{last + timedelta(days=1)}T00:00:00Z", "showCompleted": "true", "showHidden": "true", "maxResults": 100}):
+                    d = datetime.strptime(t["due"][:10], "%Y-%m-%d").date() if t.get("due") else None
+                    if d and first <= d <= last and not t.get("deleted"):
+                        out.append((d, dict(kind="todo", id=t["id"], cal=l["id"], title=t.get("title") or "(No title)", note=t.get("notes") or "", done=int(t.get("status") == "completed"), day=d.isoformat(), at="", mins=30,
+                                            edit=1, span=0, again=0, link=t.get("webViewLink", ""), calname="Google Tasks", color="")))
+            set_kv("gc_tasks", "")
+            return out
+        except SheetError as e:
+            if getattr(e, "status", 0) not in (400, 401, 403, 404):
+                raise
+            set_kv("gc_tasks", "off")                 # not allowed, or the Tasks API is not turned on: the calendar itself still works
+            return []
+
+    with ThreadPoolExecutor(6) as pool:
+        lists, more = [(c, pool.submit(events, c)) for c in sorted(cals, key=lambda c: not c.get("primary"))], pool.submit(todos)
+        out, had = [], set()
+        for c, job in lists:
+            for ev in job.result():
+                same = (ev.get("iCalUID"), str(ev.get("start")))
+                if ev.get("status") == "cancelled" or ev["id"].startswith("ringatcamp") or ev.get("eventType") == "workingLocation" or same in had:
+                    continue                          # campaigns are already there from RingAt itself
+                had.add(same)
+                out += from_event(ev, c, first, last)
+        out += more.result()
+    if len(gc_seen) > 30:
+        gc_seen.clear()
+    gc_seen[key] = (time.time(), out)
+    return out
+
+
+def event_times(day, at, mins):
+    """start and end for Google. The empty ones clear what was there, when an event goes from a time to a whole day or back."""
+    d = datetime.strptime(day, "%Y-%m-%d")
+    if not at:
+        return {"start": {"date": day, "dateTime": None, "timeZone": None}, "end": {"date": (d + timedelta(days=1)).date().isoformat(), "dateTime": None, "timeZone": None}}
+    s = d + timedelta(minutes=minutes(at))
+    return {k: {"dateTime": v.isoformat(), "timeZone": DEFAULT_TZ, "date": None} for k, v in (("start", s), ("end", s + timedelta(minutes=mins)))}
+
+
+def add_event(gid, title, day, at, mins, note, done):
+    body = {"id": gid, "summary": title, "description": note, "extendedProperties": {"private": {"ringat_done": str(done)}}} | event_times(day, at, mins)
+    for k in ("start", "end"):
+        body[k] = {a: b for a, b in body[k].items() if b is not None}
+    try:
+        gc("POST", event_path("primary"), json=body)
+    except SheetError as e:
+        if getattr(e, "status", 0) != 409:
+            raise
+        gc("PATCH", event_path("primary", gid), json=body | {"status": "confirmed"})          # it is already there: the answer to an earlier try got lost
+
+
+def push_tasks():
+    """Tasks made before connecting move to Google. Each one is removed here only once Google has it."""
+    for t in q("select * from tasks order by id limit 200"):
+        add_event("ringat" + hashlib.md5(f"{t['id']} {t['created']}".encode()).hexdigest(), t["title"], t["day"], t["at"], t["mins"], t["note"], t["done"])
+        q("delete from tasks where id=?", t["id"])
+
+
+def push_campaigns(everything=True):
+    """Campaigns that are switched on, as events in Google. everything=False takes them all out again."""
+    kept, want = json.loads(get_kv("gc_camps") or "{}"), {}
+    save = lambda: set_kv("gc_camps", json.dumps(kept))
+    for c in q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id") if everything else []:
+        if c["at"] and (start := next_start(c, time.time())):
+            body = {"summary": f"RingAt: {c['name'] or c['list_name'] or 'Campaign'}", "description": "A calling session in RingAt. Change it in RingAt, under Campaigns.",
+                    "recurrence": [] if c["date"] else ["RRULE:FREQ=WEEKLY;BYDAY=" + ",".join("MO TU WE TH FR SA SU".split()[int(x)] for x in sorted(c["days"]))]}
+            mark = json.dumps([body, c["at"], c["tz"], c["date"]])
+            s = datetime.fromtimestamp(start, ZoneInfo(c["tz"])).replace(tzinfo=None)
+            want[str(c["id"])] = mark, body | {k: {"dateTime": v.isoformat(), "timeZone": c["tz"]} for k, v in (("start", s), ("end", s + timedelta(minutes=30)))}
+        elif c["date"] and c["last_run"] == c["date"]:
+            kept.pop(str(c["id"]), None)              # a one-time session that has started stays in Google as history
+    for i in list(kept):
+        if i not in want or kept[i]["mark"] not in ("", want[i][0]):          # off, deleted or changed: take the old one out
+            try:
+                gc("DELETE", event_path("primary", kept[i]["id"]))
+            except SheetError as e:
+                if getattr(e, "status", 0) not in (404, 410):
+                    raise
+            del kept[i]
+            save()
+    for i, (mark, body) in want.items():
+        if i in kept and kept[i]["mark"]:
+            continue
+        if i not in kept:
+            kept[i] = {"id": "ringatcamp" + uuid.uuid4().hex, "mark": ""}
+            save()                                    # first, so a lost answer can not leave two
+        try:
+            gc("POST", event_path("primary"), json=body | {"id": kept[i]["id"]})
+        except SheetError as e:
+            if getattr(e, "status", 0) != 409:
+                raise
+        kept[i]["mark"] = mark
+        save()
+    save()
+
+
+def calendar_sync():
+    if not gc_on() or not gc_lock.acquire(blocking=False):
+        return
+    try:
+        push_tasks()
+        push_campaigns()
+        set_kv("gc_error", "")
+    except SheetError as e:
+        set_kv("gc_error", str(e))
+    except Exception:
+        log.exception("Google Calendar")
+    finally:
+        gc_lock.release()
+
+
+def save_in_google(f, title, day, at, mins, note, done):
+    """Save the task box to Google. Only what you changed is sent, so everything else in the event stays."""
+    kind, i, cal = f.get("kind", ""), f.get("id", ""), f.get("cal", "")
+    tidy = lambda v: (v or "").replace("\r\n", "\n").strip()[:4000]
+    note = tidy(note)
+    if not i:
+        u = f.get("uid", "")
+        add_event("ringat" + (u if re.fullmatch(r"[0-9a-f]{32}", u) else uuid.uuid4().hex), title, day, at, mins, note, done)
+    elif kind == "todo":
+        path = f"{GT}/lists/{quote(cal, safe='')}/tasks/{quote(i, safe='')}"
+        t, body = gc("GET", path), {}
+        if title != short(t.get("title") or "(No title)", 200):
+            body["title"] = title
+        if note != tidy(t.get("notes")):
+            body["notes"] = note
+        if day != t.get("due", "")[:10]:
+            body["due"] = f"{day}T00:00:00.000Z"
+        if done != int(t.get("status") == "completed"):
+            body |= {"status": "completed"} if done else {"status": "needsAction", "completed": None}
+        if body:
+            gc("PATCH", path, json=body)
+    else:
+        ev = gc("GET", event_path(cal, i))
+        a = Date(1970, 1, 1)
+        now = from_event(ev, {"id": cal, "accessRole": "owner"}, a, Date(2200, 1, 1))
+        if not now or not now[0][1]["edit"]:
+            raise SheetError("This one can only be changed in Google Calendar.")
+        was, body = now[0][1], {}
+        if title != short(was["title"], 200):
+            body["summary"] = title
+        if note != tidy(was["note"]):
+            body["description"] = note
+        if done != was["done"]:
+            body["extendedProperties"] = {"private": {"ringat_done": str(done)}}
+        if not was["span"] and ((day, at) != (was["day"], was["at"]) or at and mins != was["mins"]):
+            body |= event_times(day, at, mins)
+        if body:
+            gc("PATCH", event_path(cal, i), json=body)
+
+
+@app.get("/calendar/google")
+def calendar_connect():
+    if not (GOOGLE_ID and GOOGLE_SECRET):
+        return back("Google is not set up on the server yet.")
+    state = "cal" + os.urandom(16).hex()
+    set_kv("gc_state", state)
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(dict(client_id=GOOGLE_ID, redirect_uri=google_callback(), response_type="code", scope=" ".join(GC_SCOPES), access_type="offline", prompt="consent", state=state)))
+
+
+def calendar_back():
+    state, say = get_kv("gc_state"), lambda ok, text: render_template("gdone.html", ok=ok, text=text, title="Google Calendar is connected" if ok else "Google Calendar is not connected")
+    set_kv("gc_state", "")
+    if not state or not hmac.compare_digest(state.encode(), request.args["state"].encode()):
+        return say(False, "This sign-in has expired. Go back to RingAt and try again.")
+    if not request.args.get("code"):
+        return say(False, "Permission was not given, so nothing changed.")
+    try:
+        t = google("POST", "https://oauth2.googleapis.com/token", who="gc", data=dict(code=request.args["code"], client_id=GOOGLE_ID, client_secret=GOOGLE_SECRET, redirect_uri=google_callback(), grant_type="authorization_code"))
+        if not set(GC_SCOPES[:2]) <= set(t.get("scope", "").split()) or not t.get("refresh_token"):
+            return say(False, "RingAt needs to see your calendars, and see and change your events. Try again and leave the boxes ticked.")
+        me = google("GET", GC + "/users/me/calendarList/primary", t["access_token"], who="gc")
+    except SheetError as e:
+        return say(False, str(e) + (" Turn on the Google Calendar API in Google Cloud, wait a few minutes, and try again." if getattr(e, "status", 0) == 403 else ""))
+    if get_kv("gc_email") != me.get("id", ""):
+        set_kv("gc_camps", "")                        # another account: its calendar has none of these yet
+    set_kv("gc_refresh", t["refresh_token"]); set_kv("gc_email", me.get("id", "")); set_kv("gc_error", "")
+    gc_seen.clear()
+    calendar_sync()
+    return say(True, "Your Google Calendar shows in RingAt now, and what you schedule in RingAt goes to Google." + (f" One thing did not work yet: {get_kv('gc_error')}" if get_kv("gc_error") else ""))
+
+
+def calendar_disconnect():
+    with gc_lock:
+        try:
+            push_campaigns(False)
+            if not get_kv("gs_refresh"):
+                requests.post("https://oauth2.googleapis.com/revoke", data={"token": get_kv("gc_refresh")}, timeout=10)
+        except (SheetError, requests.RequestException):
+            log.warning("Google Calendar was not told about the disconnect")
+        for k in ("gc_refresh", "gc_email", "gc_error", "gc_camps", "gc_tasks"):
+            set_kv(k, "")
+        gc_seen.clear()
+
+
 def side_by_side(items):
     """Where each timed item goes in a day column. Ones that overlap share the width."""
     out, group, end = [], [], -1
@@ -3989,18 +4278,34 @@ def calendar_page():
         title = f"{first:%B %-d} to {last:%-d}, {last.year}" if first.month == last.month else f"{first:%B %-d} to {last:%B %-d}, {last.year}"
     else:
         view, first, last, title, back_, on = "day", at, at, f"{at:%A, %B %-d, %Y}", at - timedelta(days=1), at + timedelta(days=1)
+    found, error = calendar_items(first, last), ""
+    if gc_on():
+        try:
+            if one("select 1 from tasks"):
+                calendar_sync()
+                found = calendar_items(first, last)
+            for d, item in google_items(first, last):
+                found[d].append(item)
+        except SheetError as e:
+            error = str(e)
+        for items in found.values():
+            items.sort(key=lambda x: (x["at"], x["kind"] == "camp", x["title"].lower()))
     days = [dict(d=d, iso=d.isoformat(), today=d == today, other=view == "month" and d.month != at.month, entries=items, free=[i for i in items if not i["at"]], timed=side_by_side(items) if view != "month" else [])
-            for d, items in calendar_items(first, last).items()]
+            for d, items in found.items()]
     now = datetime.now(ZoneInfo(DEFAULT_TZ))
-    return render_template("calendar.html", view=view, at=at.isoformat(), today=today.isoformat(), title=title, back=back_.isoformat(), on=on.isoformat(), days=days, px=HOUR_PX,
+    return render_template("calendar.html", error=error or (get_kv("gc_error") if gc_on() else ""), google=dict(ready=bool(GOOGLE_ID and GOOGLE_SECRET), on=gc_on(), email=get_kv("gc_email"), tasks=get_kv("gc_tasks") != "off", ended=get_kv("gc_email") and not gc_on()), view=view, at=at.isoformat(), today=today.isoformat(), title=title, back=back_.isoformat(), on=on.isoformat(), days=days, px=HOUR_PX,
                            hours=[clock(f"{h:02}:00").replace(":00", "") for h in range(24)], line=round((now.hour * 60 + now.minute) * HOUR_PX / 60))
 
 
 @app.post("/calendar/<action>")
 def change_calendar(action):
     f = request.form
-    old = one("select * from tasks where id=?", f.get("id", "")) if f.get("id") else None
-    if f.get("id") and not old:
+    if action == "disconnect":
+        calendar_disconnect()
+        return "", 204
+    there = gc_on() and (not f.get("id") or f.get("kind") in ("event", "todo"))          # it goes to Google
+    old = one("select * from tasks where id=?", f.get("id", "")) if f.get("id") and not there else None
+    if f.get("id") and not old and not there:
         return "That task no longer exists.", 400
     if action == "save":
         title, day, at, mins = short(f.get("title"), 200), f.get("day", ""), f.get("at", ""), f.get("mins", "30")
@@ -4017,10 +4322,27 @@ def change_calendar(action):
         if not mins.isdigit() or not 5 <= int(mins) <= 1440:
             return "That length is not right.", 400
         row = (title, day, at, int(mins), f.get("note", "").strip()[:4000], int(bool(f.get("done"))))
+        if there:
+            try:
+                save_in_google(f, *row)
+            except SheetError as e:
+                return f"Not saved. {e}", 400
+            finally:
+                gc_seen.clear()
+            return "", 204
         if old:
             q("update tasks set title=?, day=?, at=?, mins=?, note=?, done=? where id=?", *row, old["id"])
         else:
             q("insert into tasks(title,day,at,mins,note,done,created) values(?,?,?,?,?,?,?)", *row, time.time())
+        return "", 204
+    if action == "delete" and there and f.get("id"):
+        try:
+            gc("DELETE", f"{GT}/lists/{quote(f.get('cal', ''), safe='')}/tasks/{quote(f['id'], safe='')}" if f["kind"] == "todo" else event_path(f.get("cal", ""), f["id"]))
+        except SheetError as e:
+            if getattr(e, "status", 0) not in (404, 410):
+                return f"Not deleted. {e}", 400
+        finally:
+            gc_seen.clear()
         return "", 204
     if action in ("done", "delete") and old:
         q("update tasks set done=1-done where id=?" if action == "done" else "delete from tasks where id=?", old["id"])

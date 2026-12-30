@@ -1357,3 +1357,116 @@ def test_campaigns_are_on_the_calendar(cald):
     lid = upload(); row = lambda **k: a.q("insert into schedules(name,list_id,days,at,tz,date,enabled,last_run) values(?,?,?,?,?,?,?,?)", *(dict(name="Morning", list_id=lid, days="01234", at="09:00", tz="America/New_York", date="", enabled=1, last_run="") | k).values())
     row(); row(name="West", days="", at="22:00", tz="America/Los_Angeles", date="2026-12-23"); row(name="Off one", enabled=0); w = cal("week"); assert w.count("Campaign: Morning") == 3 and "Off one" not in w and "Campaign: Morning" not in cal("day", "2026-12-22")             # Wed to Fri: this morning is over
     assert "Campaign: West" in cal("day", "2026-12-24") and "1:00 AM" in cal("day", "2026-12-24") and "Campaign: West" not in cal("day", "2026-12-23") and "Campaign: Morning" in cal("month")                                                      # in your own time zone
+
+# ---------- Google Calendar ----------
+class FakeCal:
+    """Stands in for Google Calendar and Google Tasks."""
+    def __init__(self):
+        self.cals = [dict(id="me@x.com", primary=True, selected=True, accessRole="owner", summary="me@x.com", backgroundColor="#123456"), dict(id="hol#1", selected=True, accessRole="reader", summary="Holidays"), dict(id="hidden", accessRole="owner", summary="Hidden")]
+        self.ev, self.todo, self.fail, self.scope, self.calls, self.lose = {c["id"]: {} for c in self.cals}, {}, None, None, [], False
+    def add(self, id, start, end, cal="me@x.com", **k): self.ev[cal][id] = dict(id=id, iCalUID=id, summary=id, status="confirmed", start=start, end=end, organizer={"self": True}) | k
+    def __call__(self, method, url, token=None, who="gs", params=None, json=None, data=None):
+        import re, copy; from urllib.parse import unquote; self.calls.append((method, url)); params = params or {}
+        def bad(status, text="no"): e = a.SheetError("Google said: " + text); e.status = status; raise e
+        if "oauth2" in url: return dict(access_token="T", refresh_token="CR", expires_in=3600, scope=self.scope or " ".join(a.GC_SCOPES))
+        assert who == "gc" and token == "T"
+        if self.fail: self.fail(method, url)
+        if url.endswith("/calendarList"): return {"items": self.cals}
+        if url.endswith("/calendarList/primary"): return self.cals[0]
+        if url.endswith("/users/@me/lists"): return {"items": [{"id": "L"}]}
+        if "tasks.googleapis" in url:
+            i = url.split("/tasks/")[-1] if "/tasks/" in url.split("/lists/")[1] else ""
+            if not i: return {"items": [t for t in self.todo.values() if params["dueMin"] <= t["due"] < params["dueMax"]]}
+            if i not in self.todo: bad(404)
+            if method == "DELETE": del self.todo[i]; return {}
+            if method == "PATCH": self.todo[i].update(json)
+            return dict(self.todo[i])
+        c, i = map(lambda x: unquote(x or ""), re.search(r"/calendars/([^/]+)/events(?:/(.+))?$", url).groups()); box = self.ev["me@x.com" if c == "primary" else c]
+        if method == "GET" and not i:
+            key = lambda v: v.get("date") or v.get("dateTime")
+            hit = [e for e in box.values() if key(e["start"])[:10] <= params["timeMax"][:10] and key(e["end"])[:10] >= params["timeMin"][:10]]
+            n = int(params.get("pageToken") or 0); return copy.deepcopy({"items": hit[n:n + 2]} | ({"nextPageToken": str(n + 2)} if n + 2 < len(hit) else {}))
+        if method == "POST":
+            if json["id"] in box: bad(409, "already exists")
+            assert re.fullmatch(r"[0-9a-v]{5,1024}", json["id"]); box[json["id"]] = dict(iCalUID=json["id"], status="confirmed", organizer={"self": True}) | copy.deepcopy(json)
+            if self.lose: self.lose = False; raise a.SheetError("Google did not answer. Try again in a moment.")
+            return {}
+        if i not in box: bad(404)
+        if method == "DELETE": del box[i]; return {}
+        if method == "PATCH":
+            for k, v in json.items(): box[i][k] = {x: y for x, y in (box[i].get(k, {}) | v).items() if y is not None} if isinstance(v, dict) else v
+        return copy.deepcopy(box[i])
+
+@pytest.fixture
+def gcal(cald, monkeypatch):
+    a.q("delete from schedules"); g = FakeCal(); a.gc_seen.clear(); a.gc_pass.update({"token": "", "until": 0, "for": ""})
+    for k, v in (("google", g), ("GOOGLE_ID", "id"), ("GOOGLE_SECRET", "sec")): monkeypatch.setattr(a, k, v)
+    for k in ("gc_refresh", "gc_email", "gc_error", "gc_camps", "gc_tasks", "gc_state", "gs_refresh"): a.set_kv(k, "")
+    g.revoked = []; monkeypatch.setattr(a.requests, "post", lambda u, **k: g.revoked.append(k["data"]["token"])); return g
+def allow(code="c"):
+    u = web.get("/calendar/google", **AUTH).headers["Location"]; assert "calendar.events" in u and "auth%2Ftasks" in u and "access_type=offline" in u and "redirect_uri=https%3A%2F%2Fd.example.com%2Fgoogle%2Fcallback" in u
+    return web.get("/google/callback", query_string={"state": a.get_kv("gc_state")} | ({"code": code} if code else {"error": "access_denied"}), **AUTH).text
+def look(at="2026-12-22", view="day"):
+    import html; a.gc_seen.clear(); x = web.get("/calendar", query_string=dict(view=view, at=at), **AUTH); assert x.status_code == 200
+    return x.text, {(t["title"], t["day"]): t for t in (json.loads(html.unescape(m)) for m in re.findall(r"data-task='([^']*)'", x.text))}
+def put(what="save", **f): return web.post(f"/calendar/{what}", data=dict(title="Call Ann", day="2026-12-22", at="09:00", mins="30") | f, **AUTH)
+def T(day, hour): return {"dateTime": f"{day}T{hour}:00-05:00"}
+
+def test_calendar_connect_button_and_refusals(gcal, monkeypatch):
+    assert 'href="/calendar/google"' in look()[0]
+    assert "Permission was not given" in allow(None) and not a.gc_on()
+    gcal.scope = a.GC_SCOPES[1]; assert "leave the boxes ticked" in allow() and not a.gc_on(); gcal.scope = None
+    assert "has expired" in web.get("/google/callback?state=calnope&code=c", **AUTH).text and not a.gc_on()
+    assert "Google Calendar is connected" in allow() and a.gc_on(); x = look()[0]; assert "Connected to Google Calendar" in x and "me@x.com" in x and "data-caloff" in x
+    monkeypatch.setattr(a, "GOOGLE_ID", ""); assert "disabled>Connect Google Calendar" in look()[0]
+
+def test_everything_in_google_shows(gcal):
+    gcal.add("Lunch", T("2026-12-22", "12:00"), T("2026-12-22", "13:00")); gcal.add("From London", {"dateTime": "2026-12-22T14:30:00Z"}, {"dateTime": "2026-12-22T15:00:00Z"})
+    gcal.add("Trip", {"date": "2026-12-21"}, {"date": "2026-12-24"}); gcal.add("Night", T("2026-12-22", "23:00"), T("2026-12-23", "01:00")); gcal.add("Christmas", {"date": "2026-12-25"}, {"date": "2026-12-26"}, cal="hol#1")
+    gcal.add("Secret", T("2026-12-22", "12:00"), T("2026-12-22", "13:00"), cal="hidden"); gcal.add("Guests", T("2026-12-22", "15:00"), T("2026-12-22", "16:00"), attendees=[{"email": "b@x.com"}])
+    gcal.todo["t1"] = dict(id="t1", title="Buy milk", due="2026-12-22T00:00:00.000Z", status="needsAction"); allow(); x, t = look(view="week")
+    assert t["Lunch", "2026-12-22"]["at"] == "12:00" and t["Lunch", "2026-12-22"]["mins"] == 60 and t["From London", "2026-12-22"]["at"] == "09:30"
+    assert {d for n, d in t if n == "Trip"} == {"2026-12-21", "2026-12-22", "2026-12-23"} and t["Trip", "2026-12-21"]["span"] == 1
+    assert (t["Night", "2026-12-22"]["mins"], t["Night", "2026-12-23"]["at"], t["Night", "2026-12-23"]["mins"]) == (60, "00:00", 60)
+    assert t["Christmas", "2026-12-25"]["edit"] == 0 and t["Guests", "2026-12-22"]["edit"] == 0 and t["Buy milk", "2026-12-22"]["at"] == "" and not any(n == "Secret" for n, _ in t) and "#123456" in x
+    assert "Lunch" in look(view="month")[0]; gcal.add("Added in Google", T("2026-12-22", "17:00"), T("2026-12-22", "18:00")); assert "Added in Google" in look()[0]
+
+def test_ringat_tasks_go_to_google(gcal):
+    put(title="Before connecting", note="old"); allow(); assert not a.q("select * from tasks") and [e["summary"] for e in gcal.ev["me@x.com"].values()] == ["Before connecting"]
+    assert put(uid="a" * 32).status_code == 204; e = gcal.ev["me@x.com"]["ringat" + "a" * 32]; assert e["start"] == {"dateTime": "2026-12-22T09:00:00", "timeZone": a.DEFAULT_TZ} and not a.q("select * from tasks")
+    gcal.lose = True; r = put(uid="b" * 32, title="Lost"); assert r.status_code == 400 and "Not saved" in r.text; assert put(uid="b" * 32, title="Lost, changed").status_code == 204; assert [e["summary"] for e in gcal.ev["me@x.com"].values() if "Lost" in e["summary"]] == ["Lost, changed"]
+    assert put(at="", title="All day", uid="c" * 32).status_code == 204 and gcal.ev["me@x.com"]["ringat" + "c" * 32]["end"] == {"date": "2026-12-23"}
+
+def test_changing_google_events_from_ringat(gcal):
+    gcal.add("Lunch", T("2026-12-22", "12:00"), T("2026-12-22", "13:00"), location="Cafe", description="x" * 5000); allow(); k = dict(kind="event", id="Lunch", cal="me@x.com"); e = gcal.ev["me@x.com"]["Lunch"]
+    assert put(**k, title="Late lunch", at="12:00", mins="60", note="x" * 4000).status_code == 204; assert e["summary"] == "Late lunch" and e["location"] == "Cafe" and len(e["description"]) == 5000 and e["start"] == T("2026-12-22", "12:00")
+    put(**k, title="Late lunch", at="14:00", mins="60", note="x" * 4000, done="1"); assert e["start"]["dateTime"] == "2026-12-22T14:00:00" and look()[1]["Late lunch", "2026-12-22"]["done"] == 1
+    put(**k, title="Late lunch", at="", note="x" * 4000); assert e["start"] == {"date": "2026-12-22"} and e["end"] == {"date": "2026-12-23"}
+    gcal.add("Guests", T("2026-12-22", "15:00"), T("2026-12-22", "16:00"), attendees=[{"email": "b@x.com"}]); r = put(**(k | {"id": "Guests"})); assert r.status_code == 400 and "only be changed in Google" in r.text
+    gcal.todo["t1"] = dict(id="t1", title="Buy milk", due="2026-12-22T00:00:00.000Z", status="needsAction"); put(kind="todo", id="t1", cal="L", title="Buy milk", at="", done="1", day="2026-12-23"); assert gcal.todo["t1"]["status"] == "completed" and gcal.todo["t1"]["due"][:10] == "2026-12-23"
+    assert put("delete", kind="todo", id="t1", cal="L").status_code == put("delete", **k).status_code == put("delete", **k).status_code == 204 and "Lunch" not in gcal.ev["me@x.com"] and not gcal.todo
+
+def test_campaigns_go_to_google_once(gcal):
+    a.q("insert into lists(name) values('L')"); c = a.q("insert into schedules(name,list_id,days,at,tz,enabled,created) values('Morning',1,'01234','14:00','America/New_York',1,1)") if "created" in a.one("select sql from sqlite_master where name='schedules'")["sql"] else a.q("insert into schedules(name,list_id,days,at,tz,enabled) values('Morning',1,'01234','14:00','America/New_York',1)")
+    allow(); camps = lambda: [e for i, e in gcal.ev["me@x.com"].items() if i.startswith("ringatcamp")]
+    assert [(e["summary"], e["start"]["dateTime"], e["recurrence"]) for e in camps()] == [("RingAt: Morning", "2026-12-22T14:00:00", ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"])]
+    a.calendar_sync(); assert len(camps()) == 1 and look()[0].count("Morning</") + look()[0].count("Morning<span") == 1
+    a.q("update schedules set at='15:00' where id=?", c); a.calendar_sync(); assert [e["start"]["dateTime"][11:16] for e in camps()] == ["15:00"]
+    a.q("update schedules set enabled=0 where id=?", c); a.calendar_sync(); assert not camps()
+
+def test_google_calendar_trouble(gcal):
+    allow(); a.set_kv("gs_refresh", "SHEET")
+    def tasks_off(m, u):
+        if "tasks.googleapis" in u: e = a.SheetError("Google said: off"); e.status = 403; raise e
+    gcal.fail = tasks_off; look(); assert "Google Tasks are not shown" in look()[0]
+    def down(m, u): raise a.SheetError("Google did not answer. Try again in a moment.")
+    gcal.fail = down; assert "Google did not answer" in look()[0]; r = put(); assert r.status_code == 400 and "Not saved. Google did not answer" in r.text
+    gcal.fail = None; put("disconnect"); assert not a.gc_on() and gcal.revoked == [] and a.get_kv("gs_refresh") == "SHEET"; a.set_kv("gs_refresh", "")
+    allow(); put("disconnect"); assert gcal.revoked == ["CR"] and "Connect Google Calendar" in look()[0]
+
+def test_ended_calendar_keeps_the_sheet(cald, monkeypatch):
+    class R: ok = False; status_code = 400; content = b"x"; json = staticmethod(lambda: {"error": "invalid_grant"})
+    monkeypatch.setattr(a.requests, "request", lambda *x, **k: R()); monkeypatch.setattr(a, "GOOGLE_ID", "id"); monkeypatch.setattr(a, "GOOGLE_SECRET", "s"); a.gc_seen.clear(); a.gc_pass["for"] = ""
+    a.set_kv("gs_refresh", "SHEET"); a.set_kv("gc_refresh", "CAL"); a.set_kv("gc_email", "me@x.com"); x = look()[0]
+    assert "Reconnect Google Calendar" in x and a.get_kv("gs_refresh") == "SHEET" and not a.get_kv("gc_refresh")
+    for k in ("gs_refresh", "gc_email"): a.set_kv(k, "")

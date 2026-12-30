@@ -85,7 +85,7 @@ Each row has dials, first and last dial, 1+ minute talks, dials per hour, the ra
 RingAt has to be registered with Google once. This is done by the owner of RingAt, never by the people who use it. Until then the button is greyed out.
 
 1. Create a project called RingAt in [Google Cloud](https://console.cloud.google.com/projectcreate).
-2. Search for **Google Sheets API** and click **Enable**. Do the same for **Google Picker API**, which shows your sheets inside RingAt. If its window says the developer key is invalid, create an API key and set it as `GOOGLE_API_KEY`.
+2. Search for **Google Sheets API** and click **Enable**. Do the same for **Google Calendar API** and **Google Tasks API**, for the Calendar section, and for **Google Picker API**, which shows your sheets inside RingAt. If its window says the developer key is invalid, create an API key and set it as `GOOGLE_API_KEY`.
 3. Open **Google Auth Platform**, enter the app name and your email, and choose **External**.
 4. Under **Audience**, click **Publish app**. Otherwise connections stop after 7 days.
 5. Under **Clients**, create a **Web application** client with the redirect URI `PUBLIC_URL/google/callback`.
@@ -100,6 +100,8 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 
 ## Calendar
 **Calendar** has a day and a week view with all 24 hours, and a month view. Click a time or a day to add a task, and click a task to change it, mark it done or delete it. A task without a time shows at the top of its day. Campaigns that are switched on show up to when they start. Times are in your time zone from Settings, and weeks start on Sunday.
+
+**Connect Google Calendar** joins it with Google in both directions. Every calendar that is ticked in Google Calendar shows here, and so do Google Tasks (their day only, because Google does not give other apps the time). New tasks, your earlier RingAt tasks and campaigns that are switched on go to your main Google calendar. Change campaigns in RingAt. Events with guests, or from calendars that are not yours, can only be changed in Google.
 
 ## Contacts
 Your CSV file can have any columns. Only a phone column is needed; RingAt also uses name, company, state and consent. After you pick a file, RingAt lists its columns with an example of each, and only the ones you tick are uploaded. The magnifying glass beside each value searches Google for it in a new tab. They show on the call screen under **Contact information** and in each profile.
