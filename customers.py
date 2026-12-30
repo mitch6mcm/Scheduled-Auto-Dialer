@@ -709,7 +709,7 @@ def add_routes(app, back):
 
 
 def link(email, name, cid=0):
-    """An invitation, or with cid a link to choose a new password. Shown in the Customers box until it is used."""
+    """An invitation, or with cid a link to choose a new password. Shown in the Billing box until it is used."""
     q("delete from invites where email=? and used=0", email)
     code = secrets.token_urlsafe(24)
     q("insert into invites(code,email,name,customer,created) values(?,?,?,?,?)", code, email, name, cid, time.time())

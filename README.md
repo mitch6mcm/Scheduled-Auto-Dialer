@@ -102,11 +102,11 @@ The **Reporting** tab shows total dials and each outcome for a day, week (Monday
 ## Payments
 **Settings**, at the bottom, shows what is left on your Twilio account, what this month cost, your donations through Pledge, and a link to each billing page. Cards are kept by Twilio, Pledge and Render on their own sites. They have no way for RingAt to add one, and RingAt never asks for card details.
 
-## Customers
-Customers put one card into RingAt, and it covers their phone numbers, calls and donations. They never open Twilio or Pledge. Off until you turn it on under **Settings > Customers**. Your own RingAt does not change.
+## Billing for customers
+Customers put one card into RingAt, and it covers their phone numbers, calls and donations. They never open Twilio or Pledge. Off until you turn it on under **Settings > Billing**. Your own RingAt does not change.
 
 1. Make a [Stripe](https://dashboard.stripe.com/register) account and set its secret key as `STRIPE_SECRET_KEY` on the server. A key that starts with `sk_test_` uses pretend cards.
-2. Turn on **Customers**. Under **Extra charges** you can add a monthly price or a percentage on top of Twilio's prices. Both start at 0, so you cover Stripe's card fees yourself.
+2. Under **Settings > Billing**, turn on **Let customers use RingAt**. Under **Extra charges** you can add a monthly price or a percentage on top of Twilio's prices. Both start at 0, so you cover Stripe's card fees yourself.
 3. Enter someone's name and email and send them the link. They choose a password, put in their card on Stripe's page, and get their own RingAt at your address. They sign in at `/login`.
 
 - Each customer has their own copy of RingAt in the same process (`customers.py`), with their own database under `DATA_DIR/customers` and their own Twilio subaccount. Your Twilio account pays for all of them, and your Pledge account sends their donations.

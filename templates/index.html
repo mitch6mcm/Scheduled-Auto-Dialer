@@ -103,7 +103,7 @@
 <form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form>
 <h2 class="part" id="payments">Payments</h2>
 <div id="paybox"><section><p>Loading payments.</p></section></div>
-{% if customer %}<form method="post" action="/logout" id="signout"><button>Sign out</button></form>{% else %}<h2 class="part">Customers</h2>
+{% if customer %}<form method="post" action="/logout" id="signout"><button>Sign out</button></form>{% else %}<h2 class="part">Billing</h2>
 <div id="custbox"><section><p>Loading.</p></section></div>{% endif %}</div>
 </main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}
 <div id="callers"></div><template id="callertpl"><dialog class="caller" aria-label="Someone is calling"><p class="rstate" role="status"></p><div class="rwho"><h2>Someone is calling</h2></div><p class="rhint" hidden></p><div class="row"><button type="button" class="go ranswer">Answer</button><button type="button" class="stop rdecline">Decline</button><button type="button" class="rmute" aria-pressed="false">Mute</button><button type="button" class="stop rhang">Hang up</button></div></dialog></template>{% endif %}
