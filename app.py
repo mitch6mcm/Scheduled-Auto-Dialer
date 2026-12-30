@@ -19,7 +19,7 @@ from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 from twilio.twiml.voice_response import Dial, Gather, VoiceResponse
 
-CUSTOMER = globals().get("CUSTOMER")          # set when this copy runs for someone you sold RingAt to. See customers.py
+CUSTOMER = globals().get("CUSTOMER")          # set when this copy runs for a customer. See customers.py
 E = (CUSTOMER.env if CUSTOMER else os.environ).get
 log = logging.getLogger("dialer")
 logging.basicConfig(level=logging.INFO)
@@ -913,7 +913,7 @@ def say_version(r):
 def guard():
     if request.path.startswith(("/twiml/", "/hook/")) or request.path == "/health":
         return
-    if not CUSTOMER and customers.public(request.path):         # sign-in pages for people you sold RingAt to
+    if not CUSTOMER and customers.public(request.path):         # sign-in pages for customers
         return
     if len(PASSWORD) < 10:
         return Response("Set DASHBOARD_PASSWORD to at least 10 characters, then restart.", 503)
@@ -2264,7 +2264,7 @@ def send_donations():
 
 def donate(g):
     """Send one donation. It is written down as being sent first, so a crash can never send it twice."""
-    save = lambda pay, error="", ref="": q("update goal_days set pay=?, error=?, ref=?, tried=? where day=? and at=?", pay, error, ref, time.time(), g["day"], g["at"])
+    save = lambda pay, error="", ref="": q("update goal_days set pay=?, error=?, ref=?, tried=? where day=? and at=?", pay, error.replace("Pledge", "The donation service") if CUSTOMER else error, ref, time.time(), g["day"], g["at"])
     ref = f"{g['day']} {g['at']}"
     if CUSTOMER and (why := CUSTOMER.gift(ref, g["cents"])):
         return save("failed" if time.time() - goal_time(g["day"], g["at"]) > 86400 else "waiting", why)
@@ -2323,7 +2323,7 @@ def goal_settings():
 
 
 def real_missing():
-    return [t for ok, t in [(PLEDGE_KEY, "connect Pledge (PLEDGE_API_KEY on your server)"), (get_kv("goal_org"), "choose a charity"),
+    return [t for ok, t in [(PLEDGE_KEY, "donations are not ready yet, ask the person who added you" if CUSTOMER else "connect Pledge (PLEDGE_API_KEY on your server)"), (get_kv("goal_org"), "choose a charity"),
                             (get_kv("goal_first") and get_kv("goal_last") and get_kv("goal_email"), "enter your name and email")] if not ok]
 
 

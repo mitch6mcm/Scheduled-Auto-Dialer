@@ -57,7 +57,7 @@
 <section id="report"><p>Loading report.</p></section>
 <div id="gsbox" hidden></div></div>
 <div data-view="numbers" hidden><p><a href="#settings">Back to settings</a></p><h1>Phone numbers</h1>
-<div id="numbox"><section><p>Loading your numbers from Twilio.</p></section></div>
+<div id="numbox"><section><p>Loading your numbers{{ '' if customer else ' from Twilio' }}.</p></section></div>
 <section id="buybox"><h2>Buy a number</h2><div id="areas"></div><div class="adddisp"><div><label for="ba">Area code</label><input id="ba" inputmode="numeric" maxlength="3" placeholder="212"></div><div><label for="bs">Or state</label><input id="bs" maxlength="20" placeholder="NY"></div><button type="button" class="go" id="bgo">Search</button></div><div id="found" aria-live="polite"></div></section>
 <div id="regbox"></div></div>
 <div data-view="settings" hidden><h1>Settings</h1>

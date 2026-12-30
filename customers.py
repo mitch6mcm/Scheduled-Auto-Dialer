@@ -1,4 +1,5 @@
-"""Selling RingAt to other people. Nothing here runs until you invite someone.
+"""Other people using RingAt. They put one card into RingAt, and it covers their numbers, calls and donations. They never need Twilio or Pledge.
+Nothing here runs until you add someone.
 
 Each customer gets their own copy of app.py inside this process: their own database, settings and scheduler, and their own Twilio
 subaccount under yours. Their card is kept by Stripe and fills a wallet. Your Twilio and Pledge bills are paid by you, and taken from the wallet.
@@ -81,7 +82,7 @@ def price():
 
 
 def markup():
-    return int(get("markup", "20"))            # percent on top of what Twilio charges you
+    return int(get("markup", "0"))            # percent on top of what Twilio charges you
 
 
 def is_open():
@@ -89,7 +90,7 @@ def is_open():
 
 
 def missing():
-    return [t for ok, t in [(main.client, "connect Twilio"), (stripe_key(), "add STRIPE_SECRET_KEY on your server"), (price(), "set your monthly price")] if not ok]
+    return [t for ok, t in [(main.client, "connect Twilio"), (stripe_key(), "add STRIPE_SECRET_KEY on your server")] if not ok]
 
 
 # ---------- Stripe ----------
@@ -274,12 +275,13 @@ def monthly(cid, now=None):
         if c["ending"]:
             return q("update customers set status='ended', unpaid=0 where id=?", cid)
         fee = price() * 10_000
-        if balance(cid) < fee:
+        if fee and balance(cid) < fee:
             if not c["unpaid"]:
                 q("update customers set unpaid=1 where id=?", cid)
             if not (c["auto"] and refill(cid, fee, now)):
                 return
-        q("insert or ignore into ledger(customer,live,at,kind,micro,note,ref) values(?,?,?,'plan',?,'Monthly plan',?)", cid, live(), now, -fee, f"plan:{cid}:{live()}:{int(c['fee_at'] * 1000)}")
+        if fee:
+            q("insert or ignore into ledger(customer,live,at,kind,micro,note,ref) values(?,?,?,'plan',?,'Monthly plan',?)", cid, live(), now, -fee, f"plan:{cid}:{live()}:{int(c['fee_at'] * 1000)}")
         began = datetime.fromtimestamp(c["created"], timezone.utc).day
         upto = next_month(c["fee_at"], began)
         q("update customers set unpaid=0, fee_at=? where id=?", upto if upto > now else next_month(now, began), cid)       # after a long gap, only the current month is owed
@@ -356,7 +358,7 @@ class Customer:
 
     def wallet(self):
         c, month = person(self.id), datetime.now(timezone.utc).strftime("%Y-%m")
-        return dict(c=c, balance=dollars(balance(self.id)), stop=stopped(self.id), used=dollars(spent(self.id, month)), price=dollars(price() * 10_000), card=c["cardname_" + mode()], test=not live(),
+        return dict(c=c, balance=dollars(balance(self.id)), stop=stopped(self.id), used=dollars(spent(self.id, month)), price=dollars(price() * 10_000), monthly=price(), card=c["cardname_" + mode()], test=not live(),
                     rows=[dict(r) | {"amount": dollars(r["micro"])} for r in q("select * from ledger where customer=? and live=? order by at desc, id desc limit 40", self.id, live())])
 
     def routes(self, app, back):
@@ -573,7 +575,7 @@ def add_routes(app, back):
         i = one("select * from invites where code=? and used=0 and created>?", code, time.time() - 7 * DAY)
         if not i or not (i["customer"] or is_open()):
             return page("message", title="This link does not work any more", text="Ask for a new one."), 404
-        info = dict(invite=i, price=dollars(price() * 10_000), again=bool(i["customer"]))
+        info = dict(invite=i, monthly=price(), price=dollars(price() * 10_000), again=bool(i["customer"]))
         if request.method == "GET":
             return page("join", **info)
         same_site()
@@ -603,7 +605,7 @@ def add_routes(app, back):
         if c["status"] == "paused":
             return page("message", title="Your account is paused", text="Ask the person who invited you.", out=True)
         if c["status"] == "new" and balance(c["id"]) <= 0:
-            return page("start", c=c, price=dollars(price() * 10_000), wallet=dollars(c["top"] * 10_000), first=dollars((price() + c["top"]) * 10_000), test=not live())
+            return page("start", c=c, monthly=price(), price=dollars(price() * 10_000), wallet=dollars(c["top"] * 10_000), first=dollars((price() + c["top"]) * 10_000), test=not live())
         return page("message", title="Setting up your account", text="This takes a moment. The page refreshes by itself.", refresh=True, out=True)
 
     @app.get("/wallet/<what>")
@@ -648,16 +650,16 @@ def add_routes(app, back):
     def customers_do(action):
         f = request.form
         if action == "price":
-            p, m = (re.sub(r"[$,%\s]", "", f.get(k, "")) for k in ("price", "markup"))
-            if not re.fullmatch(r"\d{1,4}(\.\d\d)?", p) or not 100 <= round(float(p) * 100) <= 500_000 or not re.fullmatch(r"\d{1,3}", m) or int(m) > 300:
-                return back("Not saved. Use a monthly price of at least $1, and a markup from 0 to 300 percent.")
+            p, m = (re.sub(r"[$,%\s]", "", f.get(k, "")) or "0" for k in ("price", "markup"))
+            if not re.fullmatch(r"\d{1,4}(\.\d\d)?", p) or round(float(p) * 100) > 500_000 or not re.fullmatch(r"\d{1,3}", m) or int(m) > 300:
+                return back("Not saved. Use a monthly price up to $5,000, and a percentage from 0 to 300.")
             put("price", round(float(p) * 100)); put("markup", int(m))
-            return back("Saved. Customers pay the new monthly price from their next month, and the new markup from tomorrow.")
+            return back("Saved. The monthly price counts from each customer's next month, and the percentage from tomorrow.")
         if action == "open":
             if not is_open() and missing():
                 return back("Not turned on yet. First: " + ", ".join(missing()) + ".")
             put("open", "" if is_open() else "1")
-            return back("You can invite customers now." if is_open() else "New customers cannot join. The ones you have go on as before.")
+            return back("You can add customers now." if is_open() else "New customers cannot join. The ones you have go on as before.")
         if action == "invite":
             email, name = f.get("email", "").strip().lower(), " ".join(f.get("name", "").split())[:80]
             if not is_open():

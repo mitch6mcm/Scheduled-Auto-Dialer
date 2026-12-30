@@ -1,4 +1,4 @@
-"""Selling RingAt: accounts, wallets and cards, with a pretend Stripe and a pretend Twilio."""
+"""Customers: accounts, wallets and cards, with a pretend Stripe and a pretend Twilio."""
 import json, re, time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
@@ -54,7 +54,7 @@ def shop(monkeypatch):
 own = lambda action, **k: a.app.test_client().post("/customers/" + action, data=k, follow_redirects=True, **AUTH).text
 box = lambda: a.app.test_client().get("/customers", **AUTH).text
 H = {"Origin": "https://d.example.com"}
-def ready(price="50", markup="20"): own("price", price=price, markup=markup); assert "can invite" in own("open")
+def ready(price="50", markup="20"): own("price", price=price, markup=markup); assert "can add" in own("open")
 def invite(email="ann@x.com", name="Ann"): own("invite", email=email, name=name); return re.search(r'value="https://d.example.com(/join/[\w-]+)"', box())[1]
 class Browser:
     """One person's browser. Their cookie is only sent over https, like in real life."""
@@ -71,8 +71,8 @@ def add(cid, dollars): c.q("insert into ledger(customer,live,at,kind,micro,note,
 
 def test_off_until_you_turn_it_on(shop, monkeypatch):
     w = a.app.test_client(); assert w.get("/login").status_code == 404 and w.get("/").status_code == 401 and w.get("/customers").status_code == 401 and w.post("/customers/open", headers=H).status_code == 401
-    assert "set your monthly price" in own("open") and not c.is_open() and "Not saved" in own("price", price="0", markup="20") and "Not saved" in own("price", price="50", markup="999")
-    monkeypatch.setenv("STRIPE_SECRET_KEY", ""); assert "add STRIPE_SECRET_KEY" in box(); monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_x"); assert "test mode" in box()
+    assert c.price() == c.markup() == 0 and "Not saved" in own("price", price="50", markup="999")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", ""); assert "add STRIPE_SECRET_KEY" in own("open") and not c.is_open(); assert "add STRIPE_SECRET_KEY" in box(); monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_x"); assert "test mode" in box()
     ready(); assert "Sign in" in w.get("/login").text and 'id="custbox"' in w.get("/", **AUTH).text
 
 def test_from_invitation_to_their_own_ringat(shop):
@@ -196,3 +196,11 @@ def test_customers_come_back_after_a_restart(shop):
 def test_closing_to_new_people(shop):
     ready(); path = invite(); assert "cannot join" in own("open") and Browser().get(path).status_code == 404 and "Turn this on first" in own("invite", email="z@x.com", name="Z")
     own("open"); own("uninvite", email="ann@x.com"); assert Browser().get(path).status_code == 404
+
+def test_one_card_covers_everything_at_cost(shop, monkeypatch):
+    own("open"); b = Browser(); path = invite(); x = b.get(path).text; assert "a month" not in x and "phone numbers, calls and the donations" in x
+    assert "Add card and pay $25.00" in (y := b.post(path, password="correct horse", agree="1").text) and "First month" not in y; b.id = c.one("select id from customers")["id"]; cs = shop.pay(b.get("/wallet/add").headers["Location"]); b.get("/wallet/done?cs=" + cs); b.m = c.copies[b.id]; b.phone = shop.phones[b.m.SID]
+    b.post("/numbers/buy", phone="+13055550160"); bill(b, 1.15); assert c.balance(b.id) == 23_850_000                          # a number: what Twilio charges, no more
+    monkeypatch.setattr(b.m, "pledge", lambda *x, **k: {"id": "d"}); b.m.q("insert into goal_days(day,at,dials,cents,result,made,pay) values('2026-12-28','10:00',30,500,'missed',1,'waiting')"); b.m.donate(b.m.one("select * from goal_days")); assert c.balance(b.id) == 18_850_000      # a donation
+    due = c.person(b.id)["fee_at"]; c.tick(due + 5); assert not c.stopped(b.id) and c.balance(b.id) == 18_850_000 and c.person(b.id)["fee_at"] > due and not c.q("select 1 from ledger where kind='plan'")
+    seen = "".join(re.sub(r"<script.*?</script>", "", b.get(p).text, flags=re.S) for p in ("/", "/numbers", "/numbers/search?area=305", "/payments/status", "/goals/settings", "/numbers/registrations")); assert "Pledge" not in seen and "Twilio" not in re.sub(r"twilio\.min\.js", "", seen) and "End my plan" not in seen
