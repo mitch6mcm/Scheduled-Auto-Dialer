@@ -3624,8 +3624,18 @@ CARDS_SHOWN = 50               # in each stage, until you ask for the rest
 FIRST_STAGES = ["New", "Contacted", "Interested", "Won", "Lost"]
 
 
+def new_pipeline(name, stages):
+    i = q("insert into pipelines(name,created) values(?,?)", name, time.time())
+    many("insert into stages(pipeline_id,name,pos) values(?,?,?)", [(i, s, n) for n, s in enumerate(stages)])
+    set_kv("pipe", i)
+
+
 def pipelines():
-    """[{id, name, stages: [...]}], oldest first."""
+    """[{id, name, stages: [...]}], oldest first. There is always one: the first is already there when you open Opportunities."""
+    if not one("select 1 from pipelines"):
+        with lock:
+            if not one("select 1 from pipelines"):
+                new_pipeline("My pipeline", FIRST_STAGES)
     stages = q("select * from stages order by pos, id")
     return [dict(p) | {"stages": [s for s in stages if s["pipeline_id"] == p["id"]]} for p in q("select * from pipelines order by id")]
 
@@ -3739,9 +3749,7 @@ def change_opportunities(action):
         if not stages:
             return back("Not made. Write at least one stage.")
         with lock:
-            i = q("insert into pipelines(name,created) values(?,?)", name, time.time())
-            many("insert into stages(pipeline_id,name,pos) values(?,?,?)", [(i, s, n) for n, s in enumerate(stages)])
-            set_kv("pipe", i)
+            new_pipeline(name, stages)
         return back(f"{name} is ready.")
     if action in ("rename", "delete"):
         p = one("select * from pipelines where id=?", f.get("id"))

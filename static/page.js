@@ -485,6 +485,19 @@ async function oppSend(what, data) {       // true if it was saved
   toast(text); return false;
 }
 const oppDo = async (what, data) => { const ok = await oppSend(what, data); await loadOpps(); return ok; };
+// Click a stage's name on the board to change it. Enter or a click elsewhere saves, Escape does not.
+function renameStage(s) {
+  const b = s.querySelector('.stt'), x = document.createElement('input'); if (b.hidden) return;
+  x.className = 'stname'; x.maxLength = 60; x.dataset.stage = s.dataset.stage; x.value = x.dataset.was = b.textContent.trim(); x.setAttribute('aria-label', 'Name of this stage');
+  b.hidden = true; b.after(x); x.focus(); x.select();
+  x.addEventListener('keydown', e => { if (e.key === 'Escape') { x.value = x.dataset.was; x.blur(); } });
+  x.addEventListener('blur', () => { b.hidden = false; x.hidden = true; setTimeout(() => x.remove(), 0); });
+}
+$('dash').addEventListener('click', async e => {
+  const t = e.target.closest('.stt'), n = e.target.closest('[data-newst]');
+  if (t) renameStage(t.closest('.stage'));
+  if (n) { n.disabled = true; if (await oppDo('stage-add', { id: n.dataset.newst, name: 'New stage' })) { const s = [...document.querySelectorAll('.stage')].at(-1); document.querySelector('.board').scrollLeft = 1e6; renameStage(s); } else n.disabled = false; }
+});
 // Making a pipeline: one box for each stage
 function stageBoxes(ul) {
   const li = [...ul.children]; li.forEach((x, i) => { x.querySelector('input').setAttribute('aria-label', 'Stage ' + (i + 1)); x.querySelector('button').disabled = li.length === 1; });
@@ -524,8 +537,10 @@ $('dash').addEventListener('change', async e => {
   if (x.id === 'pipepick') return loadOpps(x.value);
   if (x.matches('.cmove')) return oppDo('move', { card: x.closest('.opcard').dataset.card, stage: x.value });
   if (x.matches('.stname')) {
-    if (!(await oppSend('stage-name', { stage: x.dataset.stage, name: x.value }))) return void (x.value = x.dataset.was);
-    x.dataset.was = x.value; const h = document.querySelector(`.stage[data-stage="${x.dataset.stage}"] h2 span`); if (h) h.textContent = x.value;
+    const h = document.querySelector(`.stage[data-stage="${x.dataset.stage}"] h2 span`), name = x.value.trim().replace(/\s+/g, ' '); if (name === x.dataset.was) return;
+    if (h && name) h.textContent = name;
+    if (!(await oppSend('stage-name', { stage: x.dataset.stage, name }))) { x.value = x.dataset.was; if (h) h.textContent = x.dataset.was; return; }
+    x.value = x.dataset.was = name; const e2 = $('opedit')?.querySelector(`.stname[data-stage="${x.dataset.stage}"]`); if (e2) e2.value = e2.dataset.was = name;
     for (const o of document.querySelectorAll(`.cmove option[value="${x.dataset.stage}"], #opls option[value="${x.dataset.stage}"], #upst option[value="${x.dataset.stage}"], #pc option[value="s${x.dataset.stage}"]`)) o.textContent = x.value;
   }
 });
