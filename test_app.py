@@ -1281,7 +1281,7 @@ def test_every_column_of_the_file_shows_while_you_call(fresh, monkeypatch):
     assert re.findall("<dt>(.*?)</dt>", box) == ["Job Title", "Website", "Roof age", "Mobile", "Notes"] and "Owner" in box and '<a href="https://lee.example.com" target="_blank"' in box and "12 &lt;b&gt;years" in box and "Ann Lee" in x and "Lee Roofing" in x          # no name, phone or state twice
     with monkeypatch.context() as m: m.setattr(a, "file_details", lambda l: 1 / 0); assert see() == x                    # the file is read once, not every second
     after(s, DialCallStatus="no-answer"); nxt(s); y = see(); assert "Manager" in y and "Owner" not in y                                                           # the next person's own details
-def test_call_screen_without_extra_columns(fresh): s = begin(); nxt(s); assert "Contact information" not in web.get("/headset/state", **AUTH).text and ">A</button> <a class=\"find\"" in web.get("/headset/state", **AUTH).text
+def test_call_screen_without_extra_columns(fresh): s = begin(); nxt(s); assert "Contact information" not in web.get("/headset/state", **AUTH).text and ">A</button></h2>" in web.get("/headset/state", **AUTH).text
 def test_call_screen_never_links_to_scripts(fresh):
     upload("phone,state,Site\n2125550112,NY,javascript:alert(1)\n"); assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert "javascript:alert(1)" in x and all(u.startswith("https://www.google.com/search?q=") for u in re.findall('href="(.*?)"', x))
 
@@ -1294,7 +1294,7 @@ def test_name_company_and_phone_all_open_the_contact(opp):
     d = web.get("/live", **AUTH).json; assert opens(d["recent"], R) == ["No name", "Ruiz Plumbing", "(305) 555-0122"] and opens(d["missed"], R) == ["Ruiz Plumbing", "(305) 555-0122"] and opens(d["missed"], A) == ["Ann", "(212) 555-0111"]
     assert '<h2 id="ftitle">Ruiz Plumbing</h2>' in web.get(f"/contacts/{i[R]}", **AUTH).text and "<b>Ruiz Plumbing</b><br>" in web.get("/opportunities/leads?p=0", **AUTH).text; a.q("delete from callbacks")
     old = a.one("select max(id) i from lists")["i"]; up("phone,company\n3055550122,Ruiz Plumbing Inc\n"); post(f"/lists/{old}/delete"); j = a.one("select id from leads where phone=?", R)["id"]; x = web.get("/live", **AUTH).json["recent"]; assert f'data-contact="{j}">Ruiz Plumbing Inc</button>' in x and "Ann" not in x           # the list is gone, the person is in another one
-    assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert f'<h2 class="lead"><button type="button" class="pl" data-contact="{j}">Ruiz Plumbing Inc</button> <a' in x and x.count(">Ruiz Plumbing Inc<") == 1 and f'data-contact="{j}">(305) 555-0122</button>' in x
+    assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert f'<h2 class="lead"><button type="button" class="pl" data-contact="{j}">Ruiz Plumbing Inc</button></h2>' in x and x.count("Ruiz Plumbing Inc") == 1 and f'data-contact="{j}">(305) 555-0122</button>' in x
 
 def test_any_columns_show_in_the_contact(fresh):
     f = "My roofing leads,,,,,,,,,\n\nPhone Number,Company Name,City,State,Facebook Link ID,Instagram Link ID,LinkedIn Profile,Amount of Reviews,Website,Other\n(305) 555-0122,Ruiz Plumbing,St. Petersburg,Florida,facebook.com/ruiz,ruizplumbing,https://www.linkedin.com/company/ruiz,128,ruiz.example,St.Louis\n"
@@ -1316,5 +1316,6 @@ def test_choose_the_columns_before_uploading(opp):
 def test_search_google_for_each_value(fresh):
     lid = upload("phone,name,company,City,Site,Notes\n2125550111,Ann Lee,Lee & Sons,St. Paul,lee.example/a?b=1,\"a \"\"b\"\" <i>\"\n"); assert a.start_session(lid) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s)
     from urllib.parse import unquote; hits = lambda x: [unquote(u) for u in re.findall('class="find" href="https://www.google.com/search\\?q=([^"]*)" target="_blank" rel="noopener noreferrer"', x)]
-    x = web.get("/headset/state", **AUTH).text; assert hits(x) == ["Ann Lee", "Lee & Sons", "(212) 555-0111", "St. Paul", "lee.example/a?b=1", 'a "b" <i>'] and 'aria-label="Search Google for St. Paul"' in x and "<i>" not in x
+    x = web.get("/headset/state", **AUTH).text; assert hits(x) == ["St. Paul", "lee.example/a?b=1", 'a "b" <i>'] and 'aria-label="Search Google for St. Paul"' in x and "<i>" not in x
     d = web.get(f"/contacts/{last()['lead_id']}", **AUTH).text; assert "St. Paul" in hits(d) and "Lee & Sons" in hits(d) and len(hits(d)) == 6
+    x = web.get("/contacts", **AUTH).text; assert 'class="pl un" data-contact' in x and "Lee &amp; Sons</button>" in x and "link file" not in x and "class=\"find\"" not in x
