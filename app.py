@@ -1,7 +1,7 @@
 """Scheduled hands-free dialer. Your phone call is the "parent"; each lead is dialed onto it,
 one at a time, so a lead can only ever be ringing while you are on the line.
 Run with ONE worker process (see Dockerfile): the scheduler lives in this process."""
-import csv, functools, hashlib, hmac, io, json, logging, os, re, smtplib, sqlite3, sys, threading, time
+import csv, functools, hashlib, hmac, io, json, logging, os, re, smtplib, sqlite3, threading, time
 from datetime import date as Date, datetime, timedelta
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlparse
@@ -19,8 +19,7 @@ from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 from twilio.twiml.voice_response import Dial, Gather, VoiceResponse
 
-CUSTOMER = globals().get("CUSTOMER")          # set when this copy runs for someone you sold RingAt to. See customers.py
-E = (CUSTOMER.env if CUSTOMER else os.environ).get
+E = os.environ.get
 log = logging.getLogger("dialer")
 logging.basicConfig(level=logging.INFO)
 
@@ -35,8 +34,6 @@ def norm_phone(raw):
 
 
 PUBLIC_URL = (E("PUBLIC_URL") or E("RENDER_EXTERNAL_URL") or "").rstrip("/")
-ROOT_URL = E("ROOT_URL") or PUBLIC_URL        # sign-ins with Google and Spotify come back to one address for everyone
-PREFIX = urlparse(PUBLIC_URL).path            # empty, unless this copy is for a customer
 SID, TOKEN = E("TWILIO_ACCOUNT_SID", "").strip(), E("TWILIO_AUTH_TOKEN", "").strip()
 FROM, MY_PHONE = norm_phone(E("TWILIO_NUMBER")), norm_phone(E("MY_PHONE"))
 PASSWORD = E("DASHBOARD_PASSWORD", "")
@@ -164,8 +161,6 @@ def init_db():
 
 
 def problems():
-    if CUSTOMER:
-        return [] if FROM else ["buy a phone number"]
     out = [name for name, ok in [("PUBLIC_URL (https address)", PUBLIC_URL.startswith("https://")),
            ("TWILIO_ACCOUNT_SID (starts with AC, 34 characters)", re.fullmatch(r"AC[0-9a-fA-F]{32}", SID)), ("TWILIO_AUTH_TOKEN", TOKEN), ("TWILIO_NUMBER", FROM),
            ("MY_PHONE", MY_PHONE or ON_COMPUTER)] if not ok]
@@ -365,8 +360,6 @@ def start_session(list_id=0, start_at=None, campaign=0, max_leads=0):
     with lock:
         if problems():
             return "Setup is not finished: " + ", ".join(problems())
-        if CUSTOMER and CUSTOMER.stopped():
-            return CUSTOMER.stopped()
         if live_session():
             return "A session is already running."
         c = one("select * from schedules where id=?", campaign) if campaign else None
@@ -490,7 +483,7 @@ def twilio_only(f):
 
 
 def twiml(r):
-    return Response(re.sub(r'([">])(/(?:twiml|hook)/)', lambda m: m[1] + PREFIX + m[2], str(r)) if PREFIX else str(r), mimetype="text/xml")
+    return Response(str(r), mimetype="text/xml")
 
 
 def bye(text=""):
@@ -554,9 +547,6 @@ def next_call():
         s = session_arg()
         if not s:
             return bye("Session ended.")
-        if CUSTOMER and CUSTOMER.stopped():
-            end_session(s["id"], "stopped", CUSTOMER.stopped(), alert=True)
-            return bye("Dialing has stopped. Check Payments in Settings.")
         r, again = VoiceResponse(), f"/twiml/next?s={s['id']}"
         wait = s["start_at"] - time.time()
         if wait > 0 or s["paused"]:
@@ -871,7 +861,7 @@ def reconcile():
 
 def run_scheduler():
     n = 0
-    while not (CUSTOMER and CUSTOMER.gone):
+    while True:
         try:
             tick()
             n += 1
@@ -912,8 +902,6 @@ def say_version(r):
 @app.before_request
 def guard():
     if request.path.startswith(("/twiml/", "/hook/")) or request.path == "/health":
-        return
-    if not CUSTOMER and customers.public(request.path):         # sign-in pages for people you sold RingAt to
         return
     if len(PASSWORD) < 10:
         return Response("Set DASHBOARD_PASSWORD to at least 10 characters, then restart.", 503)
@@ -1484,7 +1472,7 @@ def daily_sheet():
 
 
 def google_callback():
-    return f"{ROOT_URL}/google/callback"
+    return f"{PUBLIC_URL}/google/callback"
 
 
 @app.get("/google/status")
@@ -1783,8 +1771,6 @@ def twilio_money():
 
 @app.get("/payments/status")
 def payments_status():
-    if CUSTOMER:
-        return render_template("wallet.html", **CUSTOMER.wallet())
     return render_template("payments.html", t=twilio_money() if client else None, twilio=bool(client), pledge=bool(PLEDGE_KEY), test=PLEDGE_TEST, real=get_kv("goal_real") == "1",
                            month=donated(goal_today(time.time()).isoformat()[:7]))
 
@@ -1800,7 +1786,7 @@ def spotify_connect():
         return back("Spotify is not set up on the server yet.")
     state = os.urandom(16).hex()
     set_kv("sp_state", state)
-    return redirect("https://accounts.spotify.com/authorize?" + urlencode(dict(client_id=SPOTIFY_ID, response_type="code", redirect_uri=f"{ROOT_URL}/music/callback", scope=SPOTIFY_SCOPE, state=state)))
+    return redirect("https://accounts.spotify.com/authorize?" + urlencode(dict(client_id=SPOTIFY_ID, response_type="code", redirect_uri=f"{PUBLIC_URL}/music/callback", scope=SPOTIFY_SCOPE, state=state)))
 
 
 @app.get("/music/callback")
@@ -1812,7 +1798,7 @@ def spotify_back():
     if not request.args.get("code"):
         return done(False, "Nothing changed, because permission was not given.")
     try:
-        spotify_token(grant_type="authorization_code", code=request.args["code"], redirect_uri=f"{ROOT_URL}/music/callback")
+        spotify_token(grant_type="authorization_code", code=request.args["code"], redirect_uri=f"{PUBLIC_URL}/music/callback")
         spotify("GET", "")                    # finds out now if this account may not use it
     except MusicError as e:
         set_kv("sp_refresh", "")
@@ -2084,8 +2070,6 @@ def save_acct():
         return back("That is your Twilio number. Enter the mobile phone that should ring.")
     if problems():
         return back("Finish setup first: " + ", ".join(problems()))
-    if CUSTOMER and CUSTOMER.stopped():
-        return back("Not called. " + CUSTOMER.stopped())
     if p == get_kv("acct_phone") == get_kv("acct_ok"):
         return back("That number is already saved and confirmed.")
     if time.time() - float(get_kv("acct_asked") or 0) < 60:
@@ -2265,9 +2249,6 @@ def send_donations():
 def donate(g):
     """Send one donation. It is written down as being sent first, so a crash can never send it twice."""
     save = lambda pay, error="", ref="": q("update goal_days set pay=?, error=?, ref=?, tried=? where day=? and at=?", pay, error, ref, time.time(), g["day"], g["at"])
-    ref = f"{g['day']} {g['at']}"
-    if CUSTOMER and (why := CUSTOMER.gift(ref, g["cents"])):
-        return save("failed" if time.time() - goal_time(g["day"], g["at"]) > 86400 else "waiting", why)
     save("sending")
     try:
         r = pledge("POST", "/donations", json={"organization_id": get_kv("goal_org"), "amount": f"{g['cents'] / 100:.2f}", "email": get_kv("goal_email"),
@@ -2275,8 +2256,6 @@ def donate(g):
         return save("sent", ref=str(r.get("id") or "") if isinstance(r, dict) else "")
     except PledgeError as e:
         how = "failed" if e.how == "retry" and time.time() - goal_time(g["day"], g["at"]) > 86400 else e.how
-        if CUSTOMER and how != "unsure":
-            CUSTOMER.ungift(ref)
         if how == "retry":
             return save("waiting", str(e))
         save(how, str(e))
@@ -2593,16 +2572,7 @@ def search_numbers():
             price = next(p["current_price"] for p in prices if p["number_type"] == "local")
         except Exception:
             log.warning("no price from Twilio")
-        if CUSTOMER and price:
-            price = CUSTOMER.retail(price)
     return render_template("found.html", found=found, error=error, price=price, pools=q("select * from pools order by name"), forward=forward_to())
-
-
-def use_as_main(phone):
-    """Customers choose their main number here. Yours is set on the server."""
-    global FROM
-    set_kv("main_number", phone)
-    FROM = phone or None
 
 
 @app.post("/numbers/buy")
@@ -2613,20 +2583,16 @@ def buy_number():
     with lock:                     # a double click must not buy twice
         if one("select 1 from numbers where phone=?", phone):
             return back(f"You already own {tel(phone)}.")
-        if CUSTOMER and (why := CUSTOMER.stopped(5_000_000)):
-            return back("Not bought. " + (CUSTOMER.stopped() or "Have at least $5 in your wallet to buy a number. Add money in Settings, under Payments."))
         try:
             n = client.incoming_phone_numbers.create(phone_number=phone, friendly_name="RingAt", voice_url=callback_url(), voice_method="POST")
         except Exception as e:
             log.exception("could not buy number")
             return back(f"Not bought. Twilio said: {getattr(e, 'msg', e)}")
         q("insert or replace into numbers values(?,?,1)", phone, n.sid)
-        if CUSTOMER and not FROM:
-            use_as_main(phone)
         pool = one("select * from pools where id=?", request.form.get("pool_id", 0))
         if pool:
             q("insert or ignore into pool_numbers values(?,?)", pool["id"], phone)
-    return back(f"You bought {tel(phone)}" + (f" and it is in {pool['name']}." if pool else ".") + ("" if CUSTOMER else " Add it to your registrations below before you call from it a lot."))
+    return back(f"You bought {tel(phone)}" + (f" and it is in {pool['name']}." if pool else ".") + " Add it to your registrations below before you call from it a lot.")
 
 
 @app.post("/numbers/<action>")
@@ -2641,14 +2607,7 @@ def change_number(action):
             return back(f"Not changed. Twilio said: {getattr(e, 'msg', e)}")
         q("update numbers set callback=? where phone=?", 0 if n["callback"] else 1, n["phone"])
         return back()
-    if action == "main" and CUSTOMER:
-        use_as_main(n["phone"])
-        return back(f"{tel(n['phone'])} is your main number now.")
     if action == "release":
-        if n["phone"] == FROM and CUSTOMER and not live_session() and not (other := one("select phone from numbers where phone!=?", FROM)):
-            use_as_main("")            # their last one
-        elif n["phone"] == FROM and CUSTOMER:
-            return back("This is your main number. Make another one your main number first.")
         if n["phone"] == FROM:
             return back("This is your main number, set on the server. Change TWILIO_NUMBER there before giving it up.")
         if live_session():
@@ -3121,8 +3080,6 @@ def profile_rows(details):
 
 @app.get("/numbers/registrations")
 def registrations():
-    if CUSTOMER:
-        return "<section><h2>Registrations</h2><p>Registering your numbers against spam labels is not available here yet.</p></section>"
     error, profile, regs, checks, biz, form, values, rows, about, have = "", None, [], None, None, False, {}, [], None, on_file(None)
     own = {r["sid"]: r["phone"] for r in q("select sid, phone from numbers")}
     try:
@@ -3317,7 +3274,7 @@ def choices(now=""):
 
 @app.context_processor
 def give_choices():
-    return dict(choices=choices, customer=bool(CUSTOMER))
+    return dict(choices=choices)
 
 
 @app.post("/calls/<int:i>/change")
@@ -3670,15 +3627,6 @@ def export():
 
 init_db()
 load_settings()
-if CUSTOMER:
-    FROM = get_kv("main_number") or None
-    CUSTOMER.routes(app, back)
-else:
-    import customers
-    try:
-        customers.setup(sys.modules[__name__])
-    except Exception:                       # your own dialing never depends on this
-        log.exception("customer accounts did not start")
 fill_companies()
 if E("RUN_SCHEDULER", "yes") == "yes":
     threading.Thread(target=run_scheduler, daemon=True).start()

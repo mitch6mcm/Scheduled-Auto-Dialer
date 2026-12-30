@@ -17,6 +17,6 @@ That includes changing, removing or turning off your goals, days and limits, and
 {% if gset.missing and not goals.real %}<p>Before you can turn this on: {{ gset.missing|join(', ') }}.</p>{% endif %}
 <h3>Charity</h3><p>{% if gset.org %}Donations go to <b>{{ goals.charity }}</b>.{% else %}No charity chosen yet.{% endif %}</p>
 <div class="adddisp"><div><label for="charq">Find a charity</label><input id="charq" maxlength="80" autocomplete="off" placeholder="Click to see popular charities"></div><button type="button" class="go" id="chargo">Search</button></div>
-{% if not gset.connected %}<p>Look through the list now. You can choose one once {{ 'donations are' if customer else 'your Pledge key is' }} on{{ '' if customer else ' your server' }}.</p>{% endif %}
+{% if not gset.connected %}<p>Look through the list now. You can choose one once your Pledge key is on your server.</p>{% endif %}
 <div id="charpop" hidden><p><b>Popular charities.</b> Pick one, or type any other name above and press Search.</p>{% for cause, names in gset.popular.items() %}<div class="cause"><h4>{{ cause }}</h4><div class="row">{% for n in names %}<button type="button" data-char="{{ n }}">{{ n }}</button>{% endfor %}</div></div>{% endfor %}<p id="charnone" hidden>Not in this list. Press Search to look for it.</p></div>
 <div id="charfound" aria-live="polite"></div></section>

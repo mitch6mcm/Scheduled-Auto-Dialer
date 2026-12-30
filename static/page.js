@@ -10,7 +10,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === (tab === 'numbers' ? 'settings' : tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call || guests.length) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -775,20 +775,16 @@ async function refreshLive() {
   } catch (e) {}
 }
 setInterval(refreshLive, 3000);
-document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-copy]'); if (!b) return;
-  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; } catch (x) { b.previousElementSibling.select(); }
-});
 // Save forms in the background: a normal page load would disconnect the headset.
 async function saveForm(e) {
-  if (e.defaultPrevented || e.target.id === 'signout' || e.target.method === 'get') return;
+  if (e.defaultPrevented) return;
   e.preventDefault();
   const inPopup = $('newcamp').contains(e.target), f = e.target, b = f.querySelector('button') || {}, stay = inPopup || !!f.closest('[data-view=settings], [data-view=numbers], [data-view=reports], [data-view=inbox], .camp') && !f.action.endsWith('/start'), y = scrollY, body = new FormData(f, e.submitter); b.disabled = true;
   try {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);
