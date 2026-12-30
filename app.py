@@ -966,12 +966,13 @@ def clock(hhmm):
 def missed_calls():
     """People who called one of your numbers and did not reach you, with their contact if they are in your leads.
     A call to you starts as missed until it connects, so one that may still be ringing is not listed yet."""
-    return q("select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name from callbacks b where b.result in ('missed','declined') and b.at<? order by b.id desc limit 50", time.time() - 45)
+    return q("select b.*, (select id from leads where phone=b.phone order by id desc limit 1) lead_id, (select name from leads where phone=b.phone order by id desc limit 1) name, (select company from leads where phone=b.phone order by id desc limit 1) company from callbacks b where b.result in ('missed','declined') and b.at<? order by b.id desc limit 50", time.time() - 45)
 
 
 def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
-    calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
+    calls = q("""select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=coalesce((select id from leads where id=c.lead_id), (select max(id) from leads where phone=c.phone))
+                 order by c.id desc limit 50""")          # if that list was deleted, the same person in another list
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
     # a copy of Recent calls under the call screen, and for an hour after a session, so you can still fix a result
     copy = bool(s and calls and (s["status"] in LIVE or any(c["session_id"] == s["id"] and time.time() - c["at"] < 3600 for c in calls[:1])))

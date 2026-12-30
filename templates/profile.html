@@ -1,4 +1,4 @@
-{% from 'result_pick.html' import result_pick with context %}<div class="row between"><h2 id="ftitle">{{ l.name or l.phone|tel }}</h2><button type="button" id="fclose">Close</button></div>
+{% from 'result_pick.html' import result_pick with context %}<div class="row between"><h2 id="ftitle">{{ l.name or l.company or l.phone|tel }}</h2><button type="button" id="fclose">Close</button></div>
 <div class="fbody prof"><dl class="auto"><div><dt>Name</dt><dd>{{ l.name or 'Not given' }}</dd></div><div><dt>Company</dt><dd>{{ l.company or 'Not given' }}</dd></div><div><dt>Phone</dt><dd>{{ l.phone|tel }}</dd></div></dl>
 {% if blocked %}<p class="bad"><b>Asked not to be called.</b></p>{% elif l.status == 'skipped' and l.reason != 'failed' %}<p class="bad"><b>Cannot be called: {{ l.reason }}.</b></p>{% endif %}
 <dl class="ends"><div><dt>Times called</dt><dd>{{ placed }}</dd></div><div><dt>Talked for 1 minute or more</dt><dd>{{ long }}</dd></div><div><dt>Total time on the line</dt><dd>{{ talk|talktime }}</dd></div><div><dt>Called you back</dt><dd>{{ back }}</dd></div></dl>

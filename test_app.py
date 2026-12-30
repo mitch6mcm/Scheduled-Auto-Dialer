@@ -1030,7 +1030,7 @@ def test_open_page_notices_an_update():
 
 def test_name_and_company_are_separate():
     lid = upload("phone,name,company,state\n2125550111,Zed,Beta Co,NY\n2125550112,Amy,alpha LLC,NY\n2125550113,Moe,,NY\n"); g = lambda **k: web.get("/contacts", query_string={"list": lid, **k}, **AUTH).text; x = g()
-    assert "<th>Name</th><th>Company</th>" in x and '<td data-label="Company">Beta Co</td>' in x and "Not given" in x
+    assert "<th>Name</th><th>Company</th>" in x and '>Beta Co</button></td>' in x and "Not given" in x
     assert re.findall(r">(Zed|Amy|Moe)</button>", g(sort="company")) == ["Amy", "Zed", "Moe"] and re.findall(r">(Zed|Amy|Moe)</button>", g(sort="name")) == ["Amy", "Moe", "Zed"]
     p = web.get(f"/contacts/{a.one('select id from leads where name=?', 'Zed')['id']}", **AUTH).text; assert "<dt>Name</dt><dd>Zed</dd></div><div><dt>Company</dt><dd>Beta Co</dd>" in p
 
@@ -1281,6 +1281,17 @@ def test_every_column_of_the_file_shows_while_you_call(fresh, monkeypatch):
     assert re.findall("<dt>(.*?)</dt>", box) == ["Job Title", "Website", "Roof age", "Mobile", "Notes"] and "Owner" in box and '<a href="https://lee.example.com" target="_blank"' in box and "12 &lt;b&gt;years" in box and "Ann Lee" in x and "Lee Roofing" in x          # no name, phone or state twice
     with monkeypatch.context() as m: m.setattr(a, "file_details", lambda l: 1 / 0); assert see() == x                    # the file is read once, not every second
     after(s, DialCallStatus="no-answer"); nxt(s); y = see(); assert "Manager" in y and "Owner" not in y                                                           # the next person's own details
-def test_call_screen_without_extra_columns(fresh): s = begin(); nxt(s); assert "Contact information" not in web.get("/headset/state", **AUTH).text and "<h2 class=\"lead\">A</h2>" in web.get("/headset/state", **AUTH).text
+def test_call_screen_without_extra_columns(fresh): s = begin(); nxt(s); assert "Contact information" not in web.get("/headset/state", **AUTH).text and ">A</button></h2>" in web.get("/headset/state", **AUTH).text
 def test_call_screen_never_links_to_scripts(fresh):
     upload("phone,state,Site\n2125550112,NY,javascript:alert(1)\n"); assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert "javascript:alert(1)" in x and "href" not in x[x.index("cinfo"):x.index("</dl>")]
+
+def test_name_company_and_phone_all_open_the_contact(opp):
+    p = pipe(); up("phone,name,company,state\n2125550111,Ann,Lee Roofing,NY\n3055550122,,Ruiz Plumbing,NY\n4155550133,,,NY\n", stage_id=stage(p, "New")); i = {l["phone"]: l["id"] for l in a.q("select id,phone from leads")}
+    opens = lambda x, k: re.findall(rf'data-contact="{i[k]}">(.*?)</button>', x); A, R, N = "+12125550111", "+13055550122", "+14155550133"
+    x = web.get("/contacts", **AUTH).text; assert opens(x, A) == ["Ann", "Lee Roofing", "(212) 555-0111"] and opens(x, R) == ["No name", "Ruiz Plumbing", "(305) 555-0122"] and opens(x, N) == ["No name", "(415) 555-0133"]
+    x = board(p); assert opens(x, A) == ["Ann", "Lee Roofing", "(212) 555-0111"] and opens(x, R) == ["Ruiz Plumbing", "(305) 555-0122"] and opens(x, N) == ["(415) 555-0133"] * 2                      # the company is the title when there is no name
+    for k in (A, R): a.q("insert into calls(lead_id,phone,outcome,ended,at) values(?,?,'busy',1,?)", i[k], k, time.time()); a.q("insert into callbacks(phone,to_phone,at) values(?,?,?)", k, a.FROM, time.time() - 99)
+    d = web.get("/live", **AUTH).json; assert opens(d["recent"], R) == ["No name", "Ruiz Plumbing", "(305) 555-0122"] and opens(d["missed"], R) == ["Ruiz Plumbing", "(305) 555-0122"] and opens(d["missed"], A) == ["Ann", "(212) 555-0111"]
+    assert '<h2 id="ftitle">Ruiz Plumbing</h2>' in web.get(f"/contacts/{i[R]}", **AUTH).text and "<b>Ruiz Plumbing</b><br>" in web.get("/opportunities/leads?p=0", **AUTH).text; a.q("delete from callbacks")
+    old = a.one("select max(id) i from lists")["i"]; up("phone,company\n3055550122,Ruiz Plumbing Inc\n"); post(f"/lists/{old}/delete"); j = a.one("select id from leads where phone=?", R)["id"]; x = web.get("/live", **AUTH).json["recent"]; assert f'data-contact="{j}">Ruiz Plumbing Inc</button>' in x and "Ann" not in x           # the list is gone, the person is in another one
+    assert a.start_session(a.one("select max(id) i from lists")["i"]) == ""; s = a.live_session(); tw(f"/twiml/begin?s={s['id']}", CallSid=s["my_sid"], Digits="1"); nxt(s); x = web.get("/headset/state", **AUTH).text; assert f'<h2 class="lead"><button type="button" class="pl" data-contact="{j}">Ruiz Plumbing Inc</button></h2>' in x and x.count("Ruiz Plumbing Inc") == 1 and f'data-contact="{j}">(305) 555-0122</button>' in x

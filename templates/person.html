@@ -1,0 +1,1 @@
+{% macro who(id, text, main=false) %}{% if id and text %}<button type="button" class="{{ 'link file' if main else 'pl' }}" data-contact="{{ id }}">{{ text }}</button>{% else %}{{ text or '' }}{% endif %}{% endmacro %}

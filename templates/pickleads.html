@@ -1,4 +1,4 @@
 {% if rows %}<p><label class="in"><input type="checkbox" id="pkall" data-n="{{ total }}"><span><b>Select all {{ '{:,}'.format(total) }}</b></span></label></p>
-<ul class="pklist">{% for r in rows %}<li><label class="in"><input type="checkbox" data-pk="{{ r.id }}"><span><b>{{ r.name or r.phone|tel }}</b>{% if r.company %}, {{ r.company }}{% endif %}<br><small>{{ r.phone|tel }}</small></span></label></li>{% endfor %}</ul>
+<ul class="pklist">{% for r in rows %}<li><label class="in"><input type="checkbox" data-pk="{{ r.id }}"><span><b>{{ r.name or r.company or r.phone|tel }}</b>{% if r.company and r.name %}, {{ r.company }}{% endif %}<br><small>{{ r.phone|tel }}</small></span></label></li>{% endfor %}</ul>
 {% if total > rows|length %}<p>Showing the first {{ rows|length }}. Search to find someone, or select all.</p>{% endif %}
 {% elif not any %}<p>You have no leads yet. Upload a file instead.</p>{% elif search %}<p>Nobody found who is not already in this pipeline.</p>{% else %}<p>Everyone here is already in this pipeline.</p>{% endif %}

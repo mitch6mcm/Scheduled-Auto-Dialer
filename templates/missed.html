@@ -1,4 +1,4 @@
-<section><h2>Missed calls</h2><p>People who called one of your numbers and did not reach you. <a href="#numbers">Callback settings</a></p>
+{% from 'person.html' import who %}<section><h2>Missed calls</h2><p>People who called one of your numbers and did not reach you. <a href="#numbers">Callback settings</a></p>
 {% if missed %}<div class="scroll"><table><tr><th>Time</th><th>Name</th><th>Phone</th><th>Number they called</th></tr>
-{% for b in missed %}<tr><td>{{ b.at|when }}</td><td>{% if b.lead_id %}<button type="button" class="link file" data-contact="{{ b.lead_id }}">{{ b.name or 'No name' }}</button>{% else %}Not in your leads{% endif %}</td><td>{{ 'Number hidden' if b.phone == 'unknown' else b.phone|tel }}</td><td>{{ b.to_phone|tel }}</td></tr>{% endfor %}</table></div>
+{% for b in missed %}<tr><td>{{ b.at|when }}</td><td>{% if b.lead_id %}{{ who(b.lead_id, b.name or b.company or 'No name', true) }}{% else %}Not in your leads{% endif %}</td><td>{{ 'Number hidden' if b.phone == 'unknown' else who(b.lead_id, b.phone|tel) }}</td><td>{{ b.to_phone|tel }}</td></tr>{% endfor %}</table></div>
 {% else %}<p>No missed calls.</p>{% endif %}</section>
