@@ -3689,6 +3689,24 @@ def rule_choices():
     return list(dict.fromkeys(results() + ["conversation", "answered", "voicemail", "no answer", "busy", "you skipped"]))
 
 
+PICKS_SHOWN = 100
+
+
+def leads_outside(pipeline, a):
+    """SQL for the leads that match a search and are not in this pipeline yet, each phone number once."""
+    where, args = contact_filter(a)
+    return f"from leads l where {where} and l.phone not in (select phone from cards where pipeline_id=?) group by l.phone", args + [pipeline]
+
+
+@app.get("/opportunities/leads")
+def leads_for_pipeline():
+    p = request.args.get("p", "")
+    rest, args = leads_outside(int(p) if p.isdigit() else 0, request.args)
+    total = one(f"select count(*) n from (select 1 {rest})", *args)["n"]
+    rows = q(f"select max(l.id) id, l.name, l.company, l.phone {rest} order by max(l.id) limit ?", *args, PICKS_SHOWN)
+    return render_template("pickleads.html", rows=rows, total=total, any=bool(one("select 1 from leads")), search=bool(request.args.get("q", "").strip()))
+
+
 @app.get("/opportunities/changes")
 def pipeline_changes():
     pipes, names = pipelines(), {s["id"]: s["name"] for s in q("select id, name from stages")}
@@ -3736,7 +3754,8 @@ def opportunities():
                      (select 1 from dnc where phone=c.phone) blocked from cards c where c.stage_id=? order by c.pos, c.id limit ?""",
                   s["id"], -1 if request.args.get("all") == str(s["id"]) else CARDS_SHOWN)
         board.append(dict(s) | {"total": total, "cards": cards, "used": bool(one("select 1 from rules where ? in (from_stage, to_stage)", s["id"]))})
-    return render_template("opportunities.html", pipes=pipes, now=now, board=board, first=FIRST_STAGES)
+    lists = q("select l.id, l.name, count(d.id) n from lists l left join leads d on d.list_id=l.id group by l.id order by l.id desc")
+    return render_template("opportunities.html", pipes=pipes, now=now, board=board, first=FIRST_STAGES, lists=lists)
 
 
 @app.post("/opportunities/<action>")
@@ -3783,6 +3802,16 @@ def change_opportunities(action):
         s = one("select * from stages where id=?", f.get("stage"))
         if not s:
             return "That stage no longer exists.", 400
+        if action == "add":            # leads that are already in RingAt
+            if f.get("all"):
+                rest, args = leads_outside(s["pipeline_id"], f)
+                people = q(f"select max(l.id) id, l.phone, l.name, l.company {rest} order by max(l.id)", *args)
+            else:
+                ids = {int(x) for x in f.get("ids", "").split(",") if x.isdigit()}
+                people = [l for l in q("select id, phone, name, company from leads order by id") if l["id"] in ids]
+            if not people:
+                return "Tick at least one lead first.", 400
+            return to_stage(s["id"], [(l["phone"], l["name"], l["company"]) for l in people]).strip()
         if action == "stage-name":
             if not name:
                 return "A stage needs a name.", 400

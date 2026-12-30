@@ -485,6 +485,31 @@ async function oppSend(what, data) {       // true if it was saved
   toast(text); return false;
 }
 const oppDo = async (what, data) => { const ok = await oppSend(what, data); await loadOpps(); return ok; };
+// Leads that are already in RingAt, to put in a stage. What you tick stays ticked while you search.
+let pkAsked = 0, pkTimer; const pkSet = new Set();
+function pkShow() {
+  const all = $('pkall')?.checked, n = all ? +$('pkall').dataset.n : pkSet.size;
+  for (const x of document.querySelectorAll('[data-pk]')) { x.checked = all || pkSet.has(x.dataset.pk); x.disabled = !!all; }
+  $('pkgo').disabled = !n; $('pkgo').textContent = n ? `Add ${n.toLocaleString()} lead${n === 1 ? '' : 's'}` : 'Add leads';
+}
+async function pkLoad(keep) {
+  if (!keep) pkSet.clear(); const mine = ++pkAsked;
+  try {
+    const r = await fetch('/opportunities/leads?' + new URLSearchParams({ p: $('srchave').dataset.pipe, list: $('pkl').value, q: $('pkq').value })); if (!r.ok) throw Error();
+    const h = await r.text(); if (mine === pkAsked && $('pkbox')) { $('pkbox').innerHTML = h; pkShow(); }
+  } catch (e) { if (mine === pkAsked && $('pkbox')) $('pkbox').textContent = 'Could not load your leads. Check your connection and try again.'; }
+}
+$('dash').addEventListener('input', e => { if (e.target.id === 'pkq' || e.target.id === 'pkl') { clearTimeout(pkTimer); pkTimer = setTimeout(() => $('pkbox') && pkLoad(true), e.target.id === 'pkq' ? 250 : 0); } });
+$('dash').addEventListener('change', e => { const k = e.target.dataset.pk; if (k) pkSet[e.target.checked ? 'add' : 'delete'](k); if (k || e.target.id === 'pkall') pkShow(); });
+$('dash').addEventListener('click', async e => {
+  if (e.target.id !== 'pkgo') return;
+  const b = e.target, all = $('pkall')?.checked; b.disabled = true; let text = 'That did not go through. Check your connection and try again.';
+  try {
+    const r = await fetch('/opportunities/add', { method: 'POST', body: new URLSearchParams({ stage: $('pks').value, ...(all ? { all: 1, list: $('pkl').value, q: $('pkq').value } : { ids: [...pkSet].join(',') }) }) });
+    if (r.ok || r.status === 400) text = await r.text(); if (r.ok) { oppPanel('', false); $('oppbox').last = ''; await loadOpps(); return toast(text); }
+  } catch (x) {}
+  b.disabled = false; toast(text);
+});
 // Click a stage's name on the board to change it. Enter or a click elsewhere saves, Escape does not.
 function renameStage(s) {
   const b = s.querySelector('.stt'), x = document.createElement('input'); if (b.hidden) return;
@@ -525,7 +550,9 @@ setInterval(() => {
 function oppCounts(from, to) { for (const [s, n] of [[from, -1], [to, 1]]) { const x = s.querySelector('h2 small'); x.textContent = +x.textContent + n; } }
 $('dash').addEventListener('click', async e => {
   const x = e.target.closest('#oppbox button'); if (!x) return; const d = x.dataset;
-  if (d.opp) { const was = !$(d.opp).hidden; oppPanel(d.opp, !was); if (!was) $(d.opp).querySelector('input:not([type=hidden])')?.focus(); }
+  if (d.opp) { const was = !$(d.opp).hidden; oppPanel(d.opp, !was); if (!was) { if (d.opp === 'opup') pkLoad(); if (d.opp === 'opnew') $('opn').focus(); } }
+  else if ('oppx' in d) { const p = x.closest('.opp'); oppPanel(p.id, false); $('oppbox').last = ''; await loadOpps(); $('oppbox').querySelector(`[data-opp=${p.id}]`)?.focus(); }       // nothing is saved, and the boxes are as before next time
+  else if (d.src) { for (const k of ['have', 'file']) { $('src' + k).hidden = k !== d.src; $('oppbox').querySelector(`[data-src=${k}]`).setAttribute('aria-pressed', k === d.src); } }
   else if (d.stmove) { await oppDo('stage-move', { stage: d.stage, way: d.stmove }); $('oppbox').querySelector(`[data-stmove=${d.stmove}][data-stage="${d.stage}"]`)?.focus(); }
   else if (d.stdel) { if (confirm(d.ask)) oppDo('stage-delete', { stage: d.stdel }); }
   else if (x.id === 'stadd') { if (await oppDo('stage-add', { id: d.pipe, name: $('stnew').value })) $('stnew').focus(); }

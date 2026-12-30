@@ -1242,3 +1242,13 @@ def test_a_broken_change_never_stops_dialing(opp, monkeypatch):
     def boom(*x): raise RuntimeError("x")
     monkeypatch.setattr(a, "move_cards", boom); nxt(s); after(s, DialCallStatus="no-answer"); assert last()["outcome"] == "no answer" and "Dial" in nxt(s)
 
+def test_leads_already_here_can_go_into_a_pipeline(opp):
+    p = pipe(); see = lambda **k: web.get("/opportunities/leads", query_string={"p": p} | k, **AUTH).text; assert "no leads yet" in see(); up(); up("phone,name,company\n2125550111,Ann B,\n4155550144,Dee,Moss Law\n"); lists = [l["id"] for l in a.q("select id from lists order by id")]
+    x = see(); assert "Select all 4<" in x and x.count("data-pk=") == 4; assert see(list=lists[1]).count("data-pk=") == 2 and see(q="moss").count("data-pk=") == 1 and "Dee" in see(q="(415) 555") and "Nobody found" in see(q="zzz")            # each phone number once
+    add = lambda **k: web.post("/opportunities/add", data=k, **AUTH); bob = a.one("select id from leads where name='Bob'")["id"]
+    assert add(stage=stage(p, "Talking"), ids=f"{bob}").get_data(as_text=True) == "Put 1 contact in Sales, under Talking." and "Bob" not in see() and "Select all 3<" in see() and add(stage=stage(p, "New"), ids="").status_code == 400 and add(stage=999, ids=str(bob)).status_code == 400
+    add(stage=stage(p, "Won"), all="1", q="moss"); assert where(p) == {"New": [], "Talking": ["Bob"], "Won": ["Dee"]}; add(stage=stage(p, "New"), all="1", list=str(lists[0])); assert sorted(where(p)["New"]) == ["Ann B", "Cy"] or sorted(where(p)["New"]) == ["Ann", "Cy"]
+    assert "Everyone here is already" in see() and add(stage=stage(p, "New"), all="1").status_code == 400 and a.one("select count(*) n from leads")["n"] == 5 and web.get("/opportunities/leads").status_code == 401                # nothing is copied or lost
+    up("phone,name\n" + "".join(f"21255503{i:02},P{i}\n" for i in range(99)) + "3055550199,Q\n3055550198,R\n"); x = see(); assert x.count("data-pk=") == 100 and "Select all 101<" in x and "Showing the first 100" in x; assert "Put 101 contacts" in add(stage=stage(p, "New"), all="1").get_data(as_text=True)
+    assert board().count("data-oppx") == 4
+
