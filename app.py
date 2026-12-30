@@ -1921,7 +1921,7 @@ def file_details(lead):
     """Everything the uploaded file says about this person, extra columns included: [(heading, value)]."""
     f = one("select data from list_files where list_id=?", lead["list_id"])
     try:
-        rows = parse_csv(f["data"]) if f else []
+        rows = from_headings(parse_csv(f["data"])) if f else []
     except csv.Error:
         rows = []
     at = find_columns(rows[0])["phone"] if rows else None
@@ -3402,6 +3402,25 @@ COLUMNS = {"phone": ("phone", "phonenumber", "number", "mobile", "cell", "teleph
            "state": ("state", "region", "province"), "consent": ("consent", "optin", "optedin")}
 
 
+def from_headings(rows):
+    """Some files have a title or empty lines above the column names. Start at the first of the top 10 rows with a phone heading."""
+    at = next((i for i, r in enumerate(rows[:10]) if find_columns(r)["phone"] is not None), 0)
+    return rows[at:]
+
+
+LINK_WORDS = ("website", "site", "url", "link", "web", "domain", "facebook", "instagram", "linkedin", "twitter", "youtube", "tiktok", "yelp", "google", "profile", "page")
+
+
+@app.template_filter("weblink")
+def weblink(v, heading=""):
+    """The address to open for a value like www.site.com or facebook.com/page, or '' if it is not a link."""
+    if re.fullmatch(r"(?i)https?://[^\s\"'<>]+", v):
+        return v
+    if re.fullmatch(r"(?i)([a-z0-9-]+\.)+[a-z]{2,24}(:\d+)?([/?#][^\s\"'<>]*)?", v) and (v.lower().startswith("www.") or "/" in v or any(w in heading.lower() for w in LINK_WORDS)):
+        return "https://" + v
+    return ""
+
+
 def find_columns(first):
     """Which column holds the phone, name and so on, from the headings in the first row."""
     head = [re.sub(r"[^a-z]", "", h.lower()) for h in first]
@@ -3414,7 +3433,7 @@ def fill_companies():
         return
     for f in q("select f.list_id, f.data from list_files f where exists(select 1 from leads where list_id=f.list_id and company='')"):
         try:
-            rows = parse_csv(f["data"])
+            rows = from_headings(parse_csv(f["data"]))
             col = find_columns(rows[0]) if rows else {}
             if col.get("company") is None or col.get("phone") is None:
                 continue
@@ -3435,14 +3454,14 @@ def add_list():
         return back("Please confirm the Do Not Call check before uploading.")
     raw = f.read()
     try:
-        rows = parse_csv(raw)
+        rows = from_headings(parse_csv(raw))
     except csv.Error:
         rows = []
     if len(rows) < 2:
         return back("That file has no leads in it. Save it as CSV and try again.")
     col = find_columns(rows[0])
     if col["phone"] is None:
-        return back("No phone column found. The first row needs a heading called phone.")
+        return back("No phone column found. The first row needs the column names, and one of them has to be Phone.")
     with lock:
         lid = q("insert into lists(name,created) values(?,?)", request.form.get("name", "").strip() or f.filename, time.time())
         q("insert or replace into list_files values(?,?,?)", lid, os.path.basename(f.filename.replace("\\", "/"))[:120], raw)
@@ -3494,7 +3513,7 @@ def list_file(i):
 def view_file(i):
     name, raw, original = list_file(i)
     try:
-        rows = [r for r in parse_csv(raw) if any(c.strip() for c in r)]
+        rows = [r for r in from_headings(parse_csv(raw)) if any(c.strip() for c in r)]
     except csv.Error:
         rows = []
     page = min(int(request.args["page"]), 10 ** 6) if re.fullmatch(r"[1-9]\d{0,8}", request.args.get("page", "")) else 1
