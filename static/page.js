@@ -10,7 +10,7 @@ function screen() {
   for (const a of document.querySelectorAll('nav a')) {
     if (a.dataset.tab === ({ numbers: 'settings', changes: 'opportunities' }[tab] || tab)) { a.setAttribute('aria-current', 'page'); a.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   }
-  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'opportunities') loadOpps(); else if (tab === 'changes') loadChanges(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
+  if (tab === 'leads') loadContacts(); else if (tab === 'reports') { loadReport(); fill('gsbox', '/google/status'); } else if (tab === 'settings') { fill('musicbox', '/music/status'); fill('paybox', '/payments/status'); if ($('custbox')) fill('custbox', '/customers'); loadGoals(); } else if (tab === 'numbers') loadNumbers(); else if (tab === 'inbox') refreshLive(); else if (tab === 'opportunities') loadOpps(); else if (tab === 'changes') loadChanges(); else if (tab === 'calendar') loadCal(); else if (tab === 'campaigns') { refreshLive(); if (hasHeadset) refreshState(); }
 }
 // The logo refreshes the page and opens Campaigns. On a session it only opens Campaigns, because a refresh would hang up the call.
 $('home').addEventListener('click', e => { if (call || guests.length) { e.preventDefault(); location.hash = 'campaigns'; } });
@@ -651,6 +651,43 @@ $('dash').addEventListener('drop', async e => {
 });
 $('dash').addEventListener('dragend', () => { lifted?.classList.remove('lift'); lifted = null; dropEnd(); });
 
+// ----- calendar -----
+const cal = { view: ['day', 'week', 'month'].includes(saved('cal')) ? saved('cal') : 'day', at: '' }; let calAsked = 0;
+async function loadCal(move) {        // move: another day or view, so start at the right hour again
+  const box = $('calbox'), mine = ++calAsked, top = box.querySelector('.hours')?.scrollTop;
+  try {
+    const r = current(await fetch('/calendar?' + new URLSearchParams(cal))); if (!r.ok) throw Error();
+    const h = await r.text(); if (mine !== calAsked || (box.last === h && !move && box.querySelector('.calbar'))) return;
+    box.innerHTML = box.last = h; const g = box.querySelector('.hours'); if (g) g.scrollTop = !move && top !== undefined ? top : Math.max(0, g.dataset.first - 96);
+  } catch (e) { if (mine === calAsked && !box.querySelector('.calbar')) box.textContent = 'Could not load the calendar. Check your connection and open the page again.'; else if (move) toast('Could not load that. Check your connection.'); }
+}
+setInterval(() => { if (!document.hidden && !$('calbox').closest('[hidden]') && !$('taskbox').open && !$('calbox').querySelector('button:focus-visible')) loadCal(); }, 60000);        // moves the line for now
+function openTask(t) {
+  const f = $('tkf'), m = $('tkm'); f.reset(); f.dataset.id = t.id || ''; $('tkt').textContent = t.id ? 'Task' : 'New task'; $('tkbad').hidden = true; $('tkdel').hidden = !t.id; $('tkdone').closest('label').hidden = !t.id;
+  $('tkn').value = t.title || ''; $('tkd').value = t.day; $('tka').value = t.at || ''; $('tko').value = t.note || ''; $('tkdone').checked = !!t.done;
+  m.querySelector('[data-own]')?.remove(); if (![...m.options].some(o => +o.value === (t.mins || 30))) { const o = new Option(t.mins + ' minutes', t.mins); o.dataset.own = 1; m.add(o); } m.value = t.mins || 30;
+  $('taskbox').showModal(); if (!t.id) $('tkn').focus();
+}
+$('dash').addEventListener('click', e => {
+  if (!e.target.closest('#calbox')) return; const b = e.target.closest('button, a'), d = b?.dataset;
+  if (b) {
+    if (d.calview) { cal.view = d.calview; saved('cal', cal.view); loadCal(true); } else if (d.calat) { cal.at = d.calat; loadCal(true); } else if (d.calday) { cal.view = 'day'; saved('cal', 'day'); cal.at = d.calday; loadCal(true); }
+    else if (d.caladd) openTask({ day: d.caladd }); else if (d.task) openTask(JSON.parse(d.task));
+    return;
+  }
+  const s = e.target.closest('[data-slot]'); if (!s) return;
+  if (!s.matches('.dcol')) return openTask({ day: s.dataset.slot });
+  const half = Math.max(0, Math.min(47, Math.floor((e.clientY - s.getBoundingClientRect().top) / (s.offsetHeight / 48)))); openTask({ day: s.dataset.slot, at: String(half >> 1).padStart(2, '0') + (half % 2 ? ':30' : ':00') });
+});
+async function calSend(what, data) {
+  let text = 'That was not saved. Check your connection and try again.';
+  try { const r = await fetch('/calendar/' + what, { method: 'POST', body: new URLSearchParams(data) }); if (r.ok) { $('taskbox').close(); return loadCal(); } if (r.status === 400) text = await r.text(); } catch (e) {}
+  $('tkbad').textContent = text; $('tkbad').hidden = false;
+}
+$('tkf').addEventListener('submit', async e => { e.preventDefault(); const f = e.target, b = f.querySelector('.go'); b.disabled = true; await calSend('save', { ...Object.fromEntries(new FormData(f)), id: f.dataset.id }); b.disabled = false; });
+$('tkx').addEventListener('click', () => $('taskbox').close());
+$('tkdel').addEventListener('click', () => { if (confirm('Delete this task?')) calSend('delete', { id: $('tkf').dataset.id }); });
+
 // ----- automated pipeline changes -----
 async function loadChanges() { await fill('chgbox', '/opportunities/changes'); chgStages(); }
 function chgStages(from, to) {       // only the stages of the pipeline you picked
@@ -1018,7 +1055,7 @@ async function saveForm(e) {
     const r = await fetch(f.action, { method: 'POST', body });
     const d = r.ok && new DOMParser().parseFromString(await r.text(), 'text/html').getElementById('dash');
     if (!d) throw Error();
-    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox', 'chgbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
+    const keep = ['audio', 'state', 'numbox', 'buybox', 'regbox', 'gsbox', 'musicbox', 'paybox', 'custbox', 'oppbox', 'chgbox', 'calbox'].map($).filter(Boolean);       // these hold the live audio setup and call buttons
     if (f.id === 'pickform' && /^(Added|Removed)/.test(d.querySelector('.note')?.textContent.trim() || '')) picks.clear();
     if (f.matches('.wiz')) wizTyped = false;
     const goalsBefore = $('goalbox'); $('dash').innerHTML = d.innerHTML; const refused = f.id === 'goalform' && /^Not saved/.test(d.querySelector('.note')?.textContent.trim() || ''), rowsOpen = [...goalsBefore.querySelectorAll('#goalrows .goalrow')].some(goalUnsaved);

@@ -115,6 +115,7 @@ create table if not exists pools(id integer primary key, name text, match_area i
 create table if not exists pool_numbers(pool_id int, phone text, primary key(pool_id, phone));
 create table if not exists callbacks(id integer primary key, phone text, to_phone text, result text default 'missed', at real);
 create table if not exists campaign_leads(campaign_id int, lead_id int, primary key(campaign_id, lead_id));
+create table if not exists tasks(id integer primary key, title text, day text, at text default '', mins int default 30, note text default '', done int default 0, created real);
 create table if not exists pipelines(id integer primary key, name text, created real);
 create table if not exists stages(id integer primary key, pipeline_id int, name text, pos int);
 create table if not exists cards(id integer primary key, pipeline_id int, stage_id int, phone text, name text, company text, pos int, moved real, unique(pipeline_id, phone));
@@ -3917,6 +3918,113 @@ def change_opportunities(action):
                 return "That card is not in this pipeline any more.", 400
             put_card(c["id"], s["id"], int(f["after"]) if f.get("after", "").isdigit() else 0)
             return "", 204
+    abort(404)
+
+
+# ---------- calendar: your tasks, and the campaigns that are going to start ----------
+HOUR_PX = 48
+
+
+def minutes(hhmm):
+    return int(hhmm[:2]) * 60 + int(hhmm[3:])
+
+
+def calendar_items(first, last):
+    """{day: [item]} for every day from first to last. Items without a time come first."""
+    out = {first + timedelta(days=n): [] for n in range((last - first).days + 1)}
+    for t in q("select * from tasks where day between ? and ?", first.isoformat(), last.isoformat()):
+        out[datetime.strptime(t["day"], "%Y-%m-%d").date()].append(dict(t) | {"kind": "task"})
+    now, mine = time.time(), ZoneInfo(DEFAULT_TZ)
+    for c in q("select s.*, l.name list_name from schedules s left join lists l on l.id=s.list_id where s.enabled=1 and s.at!='' and (s.days!='' or s.date!='')"):
+        for n in range(-1, (last - first).days + 2):          # one day more on each side, because a campaign can have another time zone
+            d = first + timedelta(days=n)
+            if c["last_run"] == d.isoformat() or (c["date"] != d.isoformat() if c["date"] else str(d.weekday()) not in c["days"]):
+                continue
+            start = datetime(d.year, d.month, d.day, *map(int, c["at"].split(":")), tzinfo=ZoneInfo(c["tz"])).astimezone(mine)
+            if start.timestamp() > now and start.date() in out:
+                out[start.date()].append(dict(kind="camp", id=c["id"], title=c["name"] or c["list_name"] or "Campaign", at=f"{start:%H:%M}", mins=30, done=0, note=""))
+    for items in out.values():
+        items.sort(key=lambda x: (x["at"], x["kind"], x["title"].lower()))
+    return out
+
+
+def side_by_side(items):
+    """Where each timed item goes in a day column. Ones that overlap share the width."""
+    out, group, end = [], [], -1
+    def close():
+        lanes = max((x["lane"] for x in group), default=0) + 1
+        for x in group:
+            out.append(x | {"left": round(100 * x["lane"] / lanes, 2), "width": round(100 / lanes, 2)})
+    for x in (dict(i) for i in items if i["at"]):
+        a = minutes(x["at"])
+        b = min(1440, a + max(x["mins"], 30))                 # short ones still get room for their text
+        if a >= end:
+            close()
+            group, end = [], -1
+        busy = {g["lane"] for g in group if g["b"] > a}
+        x |= {"b": b, "lane": next(n for n in range(len(group) + 1) if n not in busy), "top": a * HOUR_PX / 60, "height": (b - a) * HOUR_PX / 60 - 2}
+        group.append(x)
+        end = max(end, b)
+    close()
+    return out
+
+
+@app.get("/calendar")
+def calendar_page():
+    today, view = goal_today(time.time()), request.args.get("view", "day")
+    try:
+        at = datetime.strptime(request.args.get("at", ""), "%Y-%m-%d").date()
+        at = at if 2000 <= at.year <= 2100 else today
+    except ValueError:
+        at = today
+    sunday = lambda d: d - timedelta(days=(d.weekday() + 1) % 7)
+    if view == "month":
+        one_ = at.replace(day=1)
+        end = (one_ + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        first, last, title = sunday(one_), sunday(end) + timedelta(days=6), f"{at:%B %Y}"
+        back_, on = (one_ - timedelta(days=1)).replace(day=1), end + timedelta(days=1)
+    elif view == "week":
+        first = sunday(at)
+        last, back_, on = first + timedelta(days=6), at - timedelta(days=7), at + timedelta(days=7)
+        title = f"{first:%B %-d} to {last:%-d}, {last.year}" if first.month == last.month else f"{first:%B %-d} to {last:%B %-d}, {last.year}"
+    else:
+        view, first, last, title, back_, on = "day", at, at, f"{at:%A, %B %-d, %Y}", at - timedelta(days=1), at + timedelta(days=1)
+    days = [dict(d=d, iso=d.isoformat(), today=d == today, other=view == "month" and d.month != at.month, entries=items, free=[i for i in items if not i["at"]], timed=side_by_side(items) if view != "month" else [])
+            for d, items in calendar_items(first, last).items()]
+    now = datetime.now(ZoneInfo(DEFAULT_TZ))
+    return render_template("calendar.html", view=view, at=at.isoformat(), today=today.isoformat(), title=title, back=back_.isoformat(), on=on.isoformat(), days=days, px=HOUR_PX,
+                           hours=[clock(f"{h:02}:00").replace(":00", "") for h in range(24)], line=round((now.hour * 60 + now.minute) * HOUR_PX / 60))
+
+
+@app.post("/calendar/<action>")
+def change_calendar(action):
+    f = request.form
+    old = one("select * from tasks where id=?", f.get("id", "")) if f.get("id") else None
+    if f.get("id") and not old:
+        return "That task no longer exists.", 400
+    if action == "save":
+        title, day, at, mins = short(f.get("title"), 200), f.get("day", ""), f.get("at", ""), f.get("mins", "30")
+        try:
+            ok = 2000 <= datetime.strptime(day, "%Y-%m-%d").year <= 2100 and len(day) == 10
+        except ValueError:
+            ok = False
+        if not title:
+            return "Write what the task is.", 400
+        if not ok:
+            return "Pick a day.", 400
+        if at and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+            return "That time is not right.", 400
+        if not mins.isdigit() or not 5 <= int(mins) <= 1440:
+            return "That length is not right.", 400
+        row = (title, day, at, int(mins), f.get("note", "").strip()[:4000], int(bool(f.get("done"))))
+        if old:
+            q("update tasks set title=?, day=?, at=?, mins=?, note=?, done=? where id=?", *row, old["id"])
+        else:
+            q("insert into tasks(title,day,at,mins,note,done,created) values(?,?,?,?,?,?,?)", *row, time.time())
+        return "", 204
+    if action in ("done", "delete") and old:
+        q("update tasks set done=1-done where id=?" if action == "done" else "delete from tasks where id=?", old["id"])
+        return "", 204
     abort(404)
 
 

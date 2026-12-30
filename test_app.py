@@ -1326,3 +1326,34 @@ def test_contact_information_comes_first_with_search(fresh):
     assert [(k, v.strip()) for k, v, f in rows(x)] == [("Name", "Ann Lee"), ("Company", "Lee Co"), ("Phone", "(212) 555-0111"), ("state", "NY"), ("City", "Troy")] and x.count('class="find"') == 5 and "None" not in x[:x.index("In RingAt")]
     y = see(1); assert "Not given" in y and y.count('class="find"') == 2
     a.q("delete from list_files"); x = see(0); assert [(k, v.strip()) for k, v, f in rows(x)] == [("Name", "Ann Lee"), ("Company", "Lee Co"), ("Phone", "(212) 555-0111"), ("State", "NY")] and x.count('class="find"') == 4                 # a list from before files were kept
+
+# ---------- calendar ----------
+on_ = lambda y, m, d: datetime(y, m, d).date()
+def task(**k): r = web.post("/calendar/save", data={"title": "Call Ann", "day": "2026-12-23", "at": "09:00", "mins": "30"} | k, **AUTH); return r.status_code, r.get_data(as_text=True)
+def cal(view="day", at="2026-12-23"): return web.get(f"/calendar?view={view}&at={at}", **AUTH).text
+@pytest.fixture
+def cald(fresh, monkeypatch): a.q("delete from tasks"); monkeypatch.setattr(a, "goal_today", lambda now: on_(2026, 12, 22)); monkeypatch.setattr(a.time, "time", lambda: datetime(2026, 12, 22, 12, tzinfo=ZoneInfo("America/New_York")).timestamp())
+
+def test_calendar_views(cald):
+    page = web.get("/", **AUTH).text; assert re.findall('data-tab="(.*?)"', page)[3:5] == ["leads", "calendar"] and web.get("/calendar").status_code == 401
+    d = web.get("/calendar", **AUTH).text; hours = re.findall('<span style="top:\\d+px">(.*?)</span>', d); assert hours[0] == "12 AM" and hours[23] == "11 PM" and len(hours) == 24 and "Tuesday, December 22, 2026" in d and d.count("data-slot") == 1 and "nowline" in d
+    w = cal("week"); assert re.findall('data-slot="(.*?)"', w) == [f"2026-12-{n}" for n in range(20, 27)] and "December 20 to 26, 2026" in w and len(re.findall('<span style="top', w)) == 24 and 'data-calat="2026-12-16"' in w and 'data-calat="2026-12-30"' in w
+    m = cal("month"); s = re.findall('data-slot="(.*?)"', m); assert s[0] == "2026-11-29" and s[-1] == "2027-01-02" and len(s) == 35 and "December 2026" in m and "12 AM" not in m and 'data-calat="2026-11-01"' in m and 'data-calat="2027-01-01"' in m and m.count("cell other") == 4
+    assert "December 27 to January 2, 2027" in cal("week", "2026-12-30") and "Tuesday, December 22" in cal("day", "nonsense") and "February 2027" in cal("month", "2027-02-28") and "Tuesday, December 22" in cal("day", "9999-01-01")
+
+def test_tasks(cald):
+    assert task()[0] == 204 and task(title="  Send   <b>quote</b> ", at="", note="By email")[0] == 204; x = cal(); assert "9:00 AM</time> Call Ann" in x and "Send &lt;b&gt;quote&lt;/b&gt;" in x and "top:432.0px;height:22.0px" in x and x.index("quote") < x.index("Call Ann") and "Call Ann" in cal("week") and "Call Ann" in cal("month") and "Call Ann" not in cal("day", "2026-12-24")
+    for bad, why in [(dict(title=" "), "what the task is"), (dict(day="2026-02-30"), "Pick a day"), (dict(day=""), "Pick a day"), (dict(at="25:00"), "time is not right"), (dict(mins="0"), "length"), (dict(id="999"), "no longer exists")]: assert task(**bad)[0] == 400 and why in task(**bad)[1], bad
+    i = a.one("select id from tasks where title='Call Ann'")["id"]; assert task(id=i, title="Call Bob", day="2026-12-24", at="23:45", mins="60", done="1")[0] == 204 and a.one("select count(*) n from tasks")["n"] == 2; x = cal("day", "2026-12-24"); assert "Call Bob" in x and 'class="ev at done"' in x and "top:1140.0px;height:10.0px" in x         # stops at midnight
+    web.post("/calendar/done", data={"id": i}, **AUTH); assert "at done" not in cal("day", "2026-12-24"); assert web.post("/calendar/delete", data={"id": i}, **AUTH).status_code == 204 and "Call Bob" not in cal("day", "2026-12-24") and web.post("/calendar/delete", data={}, **AUTH).status_code == 404
+    for n in range(6): task(title=f"T{n}", day="2026-12-25", at="")
+    assert "2 more" in cal("month") and len(re.findall(r">T\d<", cal("week"))) == 6
+
+def test_tasks_at_the_same_time_share_the_width(cald):
+    task(title="A", mins="60"); task(title="B", at="09:30"); task(title="C", at="10:00"); task(title="D", at="12:00"); s = {i["title"]: (i["left"], i["width"]) for i in a.side_by_side(a.calendar_items(on_(2026, 12, 23), on_(2026, 12, 23))[on_(2026, 12, 23)])}
+    assert s == {"A": (0.0, 50.0), "B": (50.0, 50.0), "C": (0.0, 100.0), "D": (0.0, 100.0)} or s["D"] == (0.0, 100.0) and s["A"] == (0.0, 50.0) and s["B"] == (50.0, 50.0)
+
+def test_campaigns_are_on_the_calendar(cald):
+    lid = upload(); row = lambda **k: a.q("insert into schedules(name,list_id,days,at,tz,date,enabled,last_run) values(?,?,?,?,?,?,?,?)", *(dict(name="Morning", list_id=lid, days="01234", at="09:00", tz="America/New_York", date="", enabled=1, last_run="") | k).values())
+    row(); row(name="West", days="", at="22:00", tz="America/Los_Angeles", date="2026-12-23"); row(name="Off one", enabled=0); w = cal("week"); assert w.count("Campaign: Morning") == 3 and "Off one" not in w and "Campaign: Morning" not in cal("day", "2026-12-22")             # Wed to Fri: this morning is over
+    assert "Campaign: West" in cal("day", "2026-12-24") and "1:00 AM" in cal("day", "2026-12-24") and "Campaign: West" not in cal("day", "2026-12-23") and "Campaign: Morning" in cal("month")                                                      # in your own time zone

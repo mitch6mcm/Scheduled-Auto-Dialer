@@ -98,6 +98,9 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 
 **Automated pipeline changes**, beside the title, moves cards by themselves. Pick a disposition, a pipeline, and the stages to move from and to. It applies whenever a call gets that disposition, in Autopilot, in Manual, or when you change someone's latest call later. It only moves contacts already in that pipeline. If a call's disposition is changed, the last one decides: the card moves from where it was before the call.
 
+## Calendar
+**Calendar** has a day and a week view with all 24 hours, and a month view. Click a time or a day to add a task, and click a task to change it, mark it done or delete it. A task without a time shows at the top of its day. Campaigns that are switched on show up to when they start. Times are in your time zone from Settings, and weeks start on Sunday.
+
 ## Contacts
 Your CSV file can have any columns. Only a phone column is needed; RingAt also uses name, company, state and consent. After you pick a file, RingAt lists its columns with an example of each, and only the ones you tick are uploaded. The magnifying glass beside each value searches Google for it in a new tab. They show on the call screen under **Contact information** and in each profile.
 
