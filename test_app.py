@@ -1164,7 +1164,7 @@ def opp(fresh):
     for t in "pipelines stages cards rules rule_moves".split(): a.q(f"delete from {t}")
     a.q("delete from kv where k='pipe'")
 board = lambda p="": web.get("/opportunities" + (f"?p={p}" if p else ""), **AUTH).text
-def pipe(name="Sales", stages="New\nTalking\nWon"): post("/opportunities/new", name=name, stages=stages); return a.one("select max(id) i from pipelines")["i"]
+def pipe(name="Sales", stages="New\nTalking\nWon"): post("/opportunities/new", name=name, stage=stages.split("\n")); return a.one("select max(id) i from pipelines")["i"]
 def stage(p, name): return a.one("select id from stages where pipeline_id=? and name=?", p, name)["id"]
 def where(p): return {s["name"]: [c["name"] for c in a.q("select name from cards where stage_id=? order by pos,id", s["id"])] for s in a.q("select * from stages where pipeline_id=? order by pos,id", p)}
 def opp_do(action, **k): r = web.post("/opportunities/" + action, data=k, **AUTH); return r.status_code
@@ -1172,9 +1172,9 @@ PEOPLE = "phone,name,company,state\n2125550111,Ann,Lee Roofing,NY\n3055550122,Bo
 def up(text=PEOPLE, **k): return web.post("/lists", data=dict(name="L", scrubbed="1", file=(io.BytesIO(text.encode()), "l.csv"), **k), follow_redirects=True, **AUTH).text
 
 def test_pipelines_and_stages_are_yours(opp):
-    assert "Make your first pipeline" in board() and "Not made" in post("/opportunities/new", name=" ", stages="A") and "at least one stage" in post("/opportunities/new", name="X", stages=" \n ")
+    assert "Make your first pipeline" in board() and "Not made" in post("/opportunities/new", name=" ", stage="A") and "at least one stage" in post("/opportunities/new", name="X", stage=[" ", ""])
     p = pipe("Sales", "New\n  Meeting   booked \n\nNew\nWon <3"); assert list(where(p)) == ["New", "Meeting booked", "Won <3"] and "Won &lt;3" in board()
-    r = pipe("Recruiting", "Applied\nHired"); assert "<h2><span>Applied</span>" in board()                                    # a new one opens
+    r = pipe("Recruiting", "Applied\nHired"); assert board().count('name="stage"') == 5 and "<textarea" not in board() and "<h2><span>Applied</span>" in board()                                    # a new one opens
     assert "<h2><span>New</span>" in board(p) and "<h2><span>New</span>" in board()                                           # and it remembers which one you look at
     assert opp_do("stage-add", id=p, name="Lost") == 204 and opp_do("stage-name", stage=stage(p, "New"), name="Fresh") == 204 and opp_do("stage-name", stage=stage(p, "Fresh"), name=" ") == 400
     assert opp_do("stage-move", stage=stage(p, "Lost"), way="left") == 204 and list(where(p)) == ["Fresh", "Meeting booked", "Lost", "Won <3"] and opp_do("stage-move", stage=stage(p, "Fresh"), way="left") == 204 and list(where(p))[0] == "Fresh"

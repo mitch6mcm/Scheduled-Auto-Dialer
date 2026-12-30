@@ -485,9 +485,28 @@ async function oppSend(what, data) {       // true if it was saved
   toast(text); return false;
 }
 const oppDo = async (what, data) => { const ok = await oppSend(what, data); await loadOpps(); return ok; };
+// Making a pipeline: one box for each stage
+function stageBoxes(ul) {
+  const li = [...ul.children]; li.forEach((x, i) => { x.querySelector('input').setAttribute('aria-label', 'Stage ' + (i + 1)); x.querySelector('button').disabled = li.length === 1; });
+  ul.nextElementSibling.disabled = li.length >= 30;
+}
+function stageBox(ul, after) {
+  if (ul.children.length >= 30) return;
+  const li = ul.firstElementChild.cloneNode(true), x = li.querySelector('input'); x.removeAttribute('value'); x.value = '';
+  after ? after.after(li) : ul.append(li); stageBoxes(ul); x.focus();
+}
+$('dash').addEventListener('click', e => {
+  if (e.target.closest('[data-stplus]')) stageBox(e.target.closest('.newst').querySelector('ul'));
+  const x = e.target.closest('[data-stx]'); if (!x) return;
+  const li = x.closest('li'), ul = li.parentElement, next = li.nextElementSibling || li.previousElementSibling; li.remove(); stageBoxes(ul); next?.querySelector('input').focus();
+});
+$('dash').addEventListener('keydown', e => {       // Enter goes to the next box, or opens one
+  if (e.key !== 'Enter' || !e.target.matches('.newst input')) return; e.preventDefault();
+  const li = e.target.closest('li'), next = li.nextElementSibling?.querySelector('input'); next ? next.focus() : e.target.value.trim() && stageBox(li.parentElement);
+});
 // Cards that move by themselves show up while you watch, but never while you are doing something on the board.
 setInterval(() => {
-  const box = $('oppbox'); if (document.hidden || box.closest('[hidden]') || lifted || box.querySelector('.opp:not([hidden]), .cmenu[open]') || box.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
+  const box = $('oppbox'); if (document.hidden || !box.querySelector('.board') || box.closest('[hidden]') || lifted || box.querySelector('.opp:not([hidden]), .cmenu[open]') || box.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
   loadOpps();
 }, 4000);
 function oppCounts(from, to) { for (const [s, n] of [[from, -1], [to, 1]]) { const x = s.querySelector('h2 small'); x.textContent = +x.textContent + n; } }

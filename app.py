@@ -3621,7 +3621,7 @@ def pick_contacts():
 
 # ---------- opportunities: pipelines you make yourself, with a card for each contact ----------
 CARDS_SHOWN = 50               # in each stage, until you ask for the rest
-FIRST_STAGES = "New\nContacted\nInterested\nWon\nLost"
+FIRST_STAGES = ["New", "Contacted", "Interested", "Won", "Lost"]
 
 
 def pipelines():
@@ -3733,7 +3733,7 @@ def opportunities():
 def change_opportunities(action):
     f, name = request.form, short(request.form.get("name"))
     if action == "new":
-        stages = list(dict.fromkeys(x for x in (short(line) for line in f.get("stages", "").splitlines()) if x))[:30]
+        stages = list(dict.fromkeys(x for x in (short(v) for v in f.getlist("stage")) if x))[:30]
         if not name:
             return back("Not made. Give the pipeline a name.")
         if not stages:
