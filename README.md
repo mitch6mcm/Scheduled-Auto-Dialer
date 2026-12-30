@@ -40,14 +40,14 @@ A campaign says who to call, how many, and when. Make one from a lead list on th
 ## Dial goals
 Under **Settings > Dial goals**, set how many dials you need by certain times, and how much goes to charity if you miss each one. Press **Add** on a row to save it. Your goals are a timeline at the top of **Campaigns**, with the dials left and the money at risk, updated within a few seconds of each dial. Each one gets a check when you reach it. While Dial goals is off, the timeline still shows, but nothing is charged. Dials are the day's total, counted as in Reporting.
 
-It starts in **practice mode**, which only shows what you would have donated. To send real donations through [Pledge](https://www.pledge.to/products/apis):
+Every goal is real money, donated through [Pledge](https://www.pledge.to/products/apis). Before you can turn Dial goals on:
 
 1. Make a Pledge account, add a payment method, and copy your API key from its Impact Hub.
 2. Set `PLEDGE_API_KEY` on the server. With a key for Pledge's test system, also set `PLEDGE_SANDBOX` to `yes`, and nothing is charged.
-3. In Settings, choose a charity (clicking **Find a charity** shows popular ones), enter your name and email, and turn on **Real donations**.
+3. In Settings, choose a charity (clicking **Find a charity** shows popular ones) and enter your name and email.
 
 - The server checks each goal, so it counts even if your computer is off. If the server itself was down for more than 10 minutes after a goal was due, a missed goal is not counted.
-- While Dial goals are on, goals, days and limits can only be changed, and Dial goals or real donations turned off, after the last goal of the day and before midnight. Days without goals are open all day. Changes start the next day. The time zone is locked with them.
+- While Dial goals are on, goals, days and limits can only be changed, and Dial goals turned off, after the last goal of the day and before midnight. Days without goals are open all day. Changes start the next day. The time zone is locked with them.
 - A daily and a monthly limit are optional. A missed goal that would go over either one is not donated.
 - A donation is never sent again by itself if Pledge may already have it. Campaigns asks you to check instead.
 

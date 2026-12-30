@@ -534,7 +534,7 @@ def test_payments_shows_where_each_company_stands(tel, monkeypatch):
     tel.api.v2010.balance.fetch.return_value = NS(balance="-1.2", currency="USD"); assert "<b>-$1.20</b> left. Calls stop when" in see()
     tel.usage.records.this_month.list.side_effect = OSError; assert "spent this month" not in see()
     tel.api.v2010.balance.fetch.side_effect = OSError; assert "Could not read your balance" in see()
-    monkeypatch.setattr(a, "PLEDGE_KEY", "k"); assert "practice mode" in see(); a.set_kv("goal_real", "1"); assert "real donations are on. $0 donated" in see(); a.set_kv("goal_real", "")
+    monkeypatch.setattr(a, "PLEDGE_KEY", "k"); assert "off, so nothing is charged. $0 donated" in see(); a.set_kv("goal_on", "1"); assert "Dial goals are on. $0 donated" in see(); a.set_kv("goal_on", "")
     monkeypatch.setattr(a, "client", None); assert see().count("Not connected yet") == 1
 
 def test_pool_matches_area(tel):

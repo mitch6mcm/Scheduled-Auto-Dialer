@@ -163,6 +163,9 @@ def init_db():
             con.commit()
     con.execute("update calls set outcome='conversation' where outcome='answered' and duration>=?", (CONVERSATION,))   # earlier calls
     con.execute("insert or ignore into kv values('gs_add', coalesce((select v from kv where k='gs_sheet'), ''))")      # a sheet already in use gets the rate columns; one picked later only if you ask
+    # Dial goals used to have a practice mode. Goals that were on in practice are turned off once, so nobody is charged without switching them on for real.
+    con.execute("update kv set v='0' where k='goal_on' and coalesce((select v from kv where k='goal_real'),'')!='1' and not exists(select 1 from kv where k='goal_always')")
+    con.execute("insert or ignore into kv values('goal_always','1')")
     con.execute("update goal_days set pay='unsure', error='RingAt restarted while this was being sent.' where pay='sending'")
     con.commit()
     con.close()
@@ -1800,7 +1803,7 @@ def twilio_money():
 def payments_status():
     if CUSTOMER:
         return render_template("wallet.html", **CUSTOMER.wallet())
-    return render_template("payments.html", t=twilio_money() if client else None, twilio=bool(client), pledge=bool(PLEDGE_KEY), test=PLEDGE_TEST, real=get_kv("goal_real") == "1",
+    return render_template("payments.html", t=twilio_money() if client else None, twilio=bool(client), pledge=bool(PLEDGE_KEY), test=PLEDGE_TEST, on=get_kv("goal_on") == "1",
                            month=donated(goal_today(time.time()).isoformat()[:7]))
 
 
@@ -2284,7 +2287,7 @@ def check_goals(now=None):
             result = "met" if made >= g["dials"] else "excused" if now - due_at > GOAL_LATE else "missed"
             if result == "missed":
                 over = lambda k, when: int(get_kv(k) or 0) and donated(when) + g["cents"] > int(get_kv(k))
-                pay = ("practice" if get_kv("goal_real") != "1" else "daycap" if over("goal_daycap", g["day"]) else "capped" if over("goal_cap", g["day"][:7]) else "waiting")
+                pay = ("daycap" if over("goal_daycap", g["day"]) else "capped" if over("goal_cap", g["day"][:7]) else "waiting")
             q("update goal_days set result=?, made=?, pay=? where day=? and at=?", result, made, pay, g["day"], g["at"])
 
 
@@ -2351,18 +2354,18 @@ def goal_view(now=None):
     total = lambda *states: sum(r["cents"] for r in rows if r["state"] in states)
     shut, flip = goal_lock(now)
     would, until = (False, 0) if on else goal_lock(now, if_on=True)
-    return dict(would=would, until=until, on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), real=get_kv("goal_real") == "1", test=PLEDGE_TEST, made=made, rows=rows, later=later, next=next((r for r in rows if r["state"] == "open"), None), then=then,
+    return dict(would=would, until=until, on=on, locked=shut, flip=flip, flipday=f"{datetime.fromtimestamp(flip - 1, ZoneInfo(DEFAULT_TZ)):%A}" if flip else "", today=DAY_NAMES[day.weekday()], final=max([g["at"] for g in q("select at from goals")], default=""), test=PLEDGE_TEST, made=made, rows=rows, later=later, next=next((r for r in rows if r["state"] == "open"), None), then=then,
                 kept=total("met"), risk=total("open"), lost=total("missed"), charity=get_kv("goal_charity") or "charity",
                 stuck=q("select * from goal_days where pay in ('failed','unsure') order by day, at"))
 
 
 def goal_settings():
     rows = q("select * from goals order by at")
-    return dict(popular=POPULAR, rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), daycap=int(get_kv("goal_daycap") or 0), missing=real_missing(), connected=bool(PLEDGE_KEY),
+    return dict(popular=POPULAR, rows=rows, days=goal_days(), most=sum(r["cents"] for r in rows), cap=int(get_kv("goal_cap") or 0), daycap=int(get_kv("goal_daycap") or 0), missing=donation_missing(), connected=bool(PLEDGE_KEY),
                 org=get_kv("goal_org"), first=get_kv("goal_first"), last=get_kv("goal_last"), email=get_kv("goal_email"), month=donated(goal_today(time.time()).isoformat()[:7]))
 
 
-def real_missing():
+def donation_missing():
     return [t for ok, t in [(PLEDGE_KEY, "donations are not ready yet, ask the person who added you" if CUSTOMER else "connect Pledge (PLEDGE_API_KEY on your server)"), (get_kv("goal_org"), "choose a charity"),
                             (get_kv("goal_first") and get_kv("goal_last") and get_kv("goal_email"), "enter your name and email")] if not ok]
 
@@ -2397,7 +2400,7 @@ def save_goals():
         shut = goals_locked()
     if shut and not f.getlist("days"):      # locked: the page only sends your name and email
         first, last, email = goal_person(f)
-        if (email and not good_email(email)) or (get_kv("goal_real") == "1" and not (first and last and email)):
+        if (email and not good_email(email)) or not (first and last and email):
             return back("Not saved. Check your name and email.")
         for k, v in dict(first=first, last=last, email=email).items():
             set_kv("goal_" + k, v)
@@ -2418,9 +2421,8 @@ def save_goals():
     first, last, email = goal_person(f)
     if email and not good_email(email):
         return back("Not saved. Check the email address.")
-    real = get_kv("goal_real") == "1"
-    if real and not (first and last and email):
-        return back("Not saved. Real donations need your name and email.")
+    if get_kv("goal_on") == "1" and not (first and last and email):
+        return back("Not saved. Donations need your name and email.")
     with lock:
         if goals_locked():
             return back("Not saved. " + goal_lock_message())
@@ -2476,27 +2478,15 @@ def toggle_goals():
     on = get_kv("goal_on") != "1"
     if on and not one("select 1 from goals"):
         return back("Add at least one goal first.")
+    if on and donation_missing():
+        return back("Not turned on yet. First: " + ", ".join(donation_missing()) + ".")
     with lock:
         if not on and goals_locked():
             return back("Still on. " + goal_lock_message())
         set_kv("goal_on", "1" if on else "0")
         plan_goals()
         shut = goal_lock()[0]
-    return back("Dial goals are on. They are at the top of Campaigns." + (" " + goal_lock_message() if shut else "") if on else "Dial goals are off.")
-
-
-@app.post("/goals/real")
-def toggle_real():
-    """Between practice, which only writes down what you would have donated, and real donations."""
-    real = get_kv("goal_real") != "1"
-    if real and real_missing():
-        return back("Still in practice mode. First: " + ", ".join(real_missing()) + ".")
-    with lock:
-        if not real and goals_locked():
-            return back("Real donations are still on. " + goal_lock_message())
-        check_goals()             # anything already due is decided under the old choice
-        set_kv("goal_real", "1" if real else "0")
-    return back(("Pledge's test system is on, so nothing is charged." if PLEDGE_TEST else "Real donations are on. A goal you miss from now on costs you money.") if real else "Practice mode is on. No money is sent.")
+    return back("Dial goals are on. " + ("Pledge's test system is on, so nothing is charged." if PLEDGE_TEST else "A goal you miss from now on costs you money.") + (" " + goal_lock_message() if shut else "") if on else "Dial goals are off.")
 
 
 @app.get("/goals/charities")
