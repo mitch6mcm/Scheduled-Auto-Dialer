@@ -957,13 +957,18 @@ function countdown() {
   const w = document.querySelector('.noaudio'); if (w) w.hidden = !hasHeadset || ready;
 }
 setInterval(countdown, 1000);
+let sessMoved = 0; $('dash').addEventListener('pointermove', e => { if (e.target.closest('#sess')) sessMoved = Date.now(); });
+function showSess(h) {        // new calls never move the list under your mouse, and it stays where you scrolled to
+  const box = $('sess'); if (box.last === h || box.contains(document.activeElement) && document.activeElement.matches('select') || Date.now() - sessMoved < 2500) return;
+  const at = box.querySelector('.scroll')?.scrollTop || 0; box.innerHTML = box.last = h; if (at && box.querySelector('.scroll')) box.querySelector('.scroll').scrollTop = at;
+}
 async function refreshLive() {
   if (document.hidden || (document.querySelector('[data-view=campaigns]').hidden && document.querySelector('[data-view=inbox]').hidden)) return;
   try {
     const r = await fetch('/live'); if (!r.ok) return;
     const parts = await r.json();
     for (const id of ['goals', 'live', 'next', 'missed', 'recent']) if (!$(id).contains(document.activeElement)) $(id).innerHTML = parts[id];
-    countdown();
+    showSess(parts.sess); countdown();
   } catch (e) {}
 }
 setInterval(refreshLive, 3000);

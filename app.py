@@ -973,7 +973,9 @@ def live_data():
     s = one("select s.*, l.name list_name from sessions s left join lists l on l.id=s.list_id order by s.id desc limit 1")
     calls = q("select c.*, d.name, d.company, d.id known from calls c left join leads d on d.id=c.lead_id order by c.id desc limit 50")
     tally = q("select outcome, count(*) n from calls where session_id=? group by outcome order by n desc", s["id"]) if s else []
-    return dict(missed=missed_calls(), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select p.*, (select count(*) from pool_numbers x join numbers n on n.phone=x.phone where x.pool_id=p.id) size from pools p order by name"), default_pool=default_pool(), my_numbers=[dict(n) | {"state": number_state(n["phone"])} for n in q("select phone from numbers where phone!=? order by phone", FROM)], main_number=FROM, modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
+    # a copy of Recent calls under the call screen, and for an hour after a session, so you can still fix a result
+    copy = bool(s and calls and (s["status"] in LIVE or any(c["session_id"] == s["id"] and time.time() - c["at"] < 3600 for c in calls[:1])))
+    return dict(copy=copy, missed=missed_calls(), s=s, live=bool(s and s["status"] in LIVE), calls=calls, tally=tally, computer=ON_COMPUTER, pools=q("select p.*, (select count(*) from pool_numbers x join numbers n on n.phone=x.phone where x.pool_id=p.id) size from pools p order by name"), default_pool=default_pool(), my_numbers=[dict(n) | {"state": number_state(n["phone"])} for n in q("select phone from numbers where phone!=? order by phone", FROM)], main_number=FROM, modes=MODES, mode=dial_mode(), upcoming=upcoming(), now=time.time(), goals=goal_view())
 
 
 @app.get("/health")
@@ -1998,7 +2000,7 @@ def history(i):
 @app.get("/live")
 def live():
     d = live_data()
-    return {"live": render_template("live.html", **d), "recent": render_template("recent.html", **d), "missed": render_template("missed.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
+    return {"live": render_template("live.html", **d), "sess": render_template("recent.html", **d) if d["copy"] else "", "recent": render_template("recent.html", **d), "missed": render_template("missed.html", **d), "next": render_template("next.html", **d), "goals": render_template("goals.html", **d)}
 
 
 @app.post("/settings")

@@ -21,7 +21,9 @@
 {% if problems %}<section class="warn"><h2>Setup is not finished</h2>{% if customer %}<p><a href="#numbers">Buy a phone number</a> to call from. It is taken from your wallet.</p>{% else %}<p>Add these settings on your server: {{ problems|join(', ') }}</p>{% endif %}</section>{% endif %}
 <div data-view="campaigns"><h1>Campaigns</h1>
 <div id="goals">{% include 'goals.html' %}</div>
-{% if computer %}<section id="state" hidden></section>{% endif %}
+<div id="callrow">{% if computer %}<section id="state" hidden></section>{% endif %}
+<div id="sess">{% if copy %}{% include 'recent.html' %}{% endif %}</div>
+</div>
 <div id="next">{% include 'next.html' %}</div>
 <section><h2>Scheduled campaigns</h2>{% if campaigns %}{% for c in campaigns %}<article class="camp"><div class="row between"><div><h3 id="camp{{ c.id }}">{{ c.title }}</h3>
 <p>{{ 'Contacts you picked' if c.picked else 'List: ' ~ c.list_name }}. {{ c.todo }} lead{{ '' if c.todo == 1 else 's' }}{% if c.total > c.todo %}, plus {{ c.total - c.todo }} that cannot be called{% endif %}. {% if c.fresh %}Only people not called before: {{ c.new }} left. {% endif %}{% if c.max_leads %}Calls up to {{ c.max_leads }} each session.{% elif not c.fresh %}Calls all of them.{% endif %}</p>

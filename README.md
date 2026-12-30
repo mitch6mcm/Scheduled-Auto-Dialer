@@ -52,6 +52,8 @@ It starts in **practice mode**, which only shows what you would have donated. To
 - A donation is never sent again by itself if Pledge may already have it. Campaigns asks you to check instead.
 
 ## Making a campaign
+During a session, and for an hour after it, the Campaigns page also shows **Recent calls** beside or under the call, the same list as in Inbox, so you can change the result of an earlier call while you dial.
+
 **New campaign** on the Campaigns page opens a popup with four steps: the campaign, **Dialing mode**, **Dial goals**, and **Mobile**. The last three are the same sections as in Settings, so they apply to every campaign, and changes there are saved right away. The campaign itself is saved at the end.
 
 ## Dialing modes

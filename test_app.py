@@ -1268,3 +1268,9 @@ def test_no_wait_after_a_call(fresh, monkeypatch):
     assert "<Dial" in nxt(s); x = after(s, DialCallStatus="no-answer"); assert "Pause" not in x and "/twiml/next" in x
     a.q("update sessions set via='', status='done'"); s = begin(); nxt(s); tw(f"/hook/lead?c={last()['id']}", CallSid="L2", CallStatus="in-progress"); assert "Gather" not in after(s, DialCallStatus="completed", DialCallDuration="20")      # by phone: no key question either
     assert "Not saved" in post("/settings", **base, wrap="-1") and "Settings saved" in post("/settings", **base, wrap="4") and a.WRAP_SECONDS == 4; post("/settings", reset="1")
+
+def test_recent_calls_are_on_the_call_screen_too(fresh):
+    live = lambda: web.get("/live", **AUTH).json; assert live()["sess"] == ""; s = begin(); nxt(s); after(s, DialCallStatus="no-answer"); nxt(s); d = live(); assert "<h2>Recent calls</h2>" in d["sess"] and d["sess"] == d["recent"] and d["sess"].count('class="res"') == 2       # the same list as in Inbox
+    page = web.get("/", **AUTH).text; box = page[page.index('<div id="sess">'):page.index('<div id="next">')]; assert "Recent calls" in box and page.count("<h2>Recent calls</h2>") == 2 and page.index('id="sess"') < page.index('data-view="inbox"')
+    i = a.one("select min(id) i from calls where session_id=?", s["id"])["i"]; assert web.post(f"/calls/{i}/change", data={"result": "interested"}, **AUTH).json["ok"] and 'value="interested" selected' in live()["sess"] and a.live_session() and last()["outcome"] == "dialing"     # the call going on now is not touched
+    a.end_session(s["id"], "done", ""); assert live()["sess"]; a.q("update calls set at=at-4000"); assert live()["sess"] == "" and "Recent calls" in live()["recent"]
