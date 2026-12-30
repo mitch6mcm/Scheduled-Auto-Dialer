@@ -371,14 +371,48 @@ document.addEventListener('input', e => {
 document.addEventListener('focusout', e => { if (e.target.dataset?.note) sendNote(e.target); });
 addEventListener('pagehide', () => [...waiting.keys()].forEach(sendNote));
 
+// ----- drag the contact information into your own order, in the pop-up and on the call screen -----
+let gripped = null;            // the row being moved. The call screen waits for it
+async function saveOrder(list, was) {
+  const now = [...list.children]; if (now.every((x, n) => x === was[n])) return;
+  try { const r = await fetch('/contacts/order', { method: 'POST', body: new URLSearchParams(now.map(x => ['k', x.dataset.k])) }); if (!r.ok) throw Error(); }
+  catch (e) { list.append(...was); toast('The new order was not saved. Check your connection and try again.'); }
+}
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest?.('.grip'); if (!g || e.button || gripped) return;
+  e.preventDefault(); g.querySelector('button').focus({ preventScroll: true });
+  const row = gripped = g.parentElement, list = row.parentElement, was = [...list.children], view = row.closest('.fbody'); let x = e.clientX, y = e.clientY;
+  row.classList.add('moving'); g.setPointerCapture(e.pointerId);
+  const place = () => {
+    const over = [...list.children].find(o => { const r = o.getBoundingClientRect(); return o !== row && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }); if (!over) return;
+    const r = over.getBoundingClientRect(), side = Math.abs(r.top - row.getBoundingClientRect().top) < 4, past = side ? x > r.left + r.width / 2 : y > r.top + r.height / 2, below = row.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (below && past) over.after(row); else if (!below && !past) over.before(row);
+  };
+  const move = n => { x = n.clientX; y = n.clientY; place(); };
+  const roll = setInterval(() => { if (!view) return; const r = view.getBoundingClientRect(), by = y < r.top + 40 ? -10 : y > r.bottom - 40 ? 10 : 0; if (by) { view.scrollTop += by; place(); } }, 30);
+  const end = async n => {
+    clearInterval(roll); for (const k of ['pointermove', 'pointerup', 'pointercancel']) document.removeEventListener(k, k === 'pointermove' ? move : end);
+    row.classList.remove('moving'); if (n.type === 'pointercancel') list.append(...was); else await saveOrder(list, was);
+    gripped = null; if (hasHeadset) refreshState();
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
+});
+document.addEventListener('keydown', async e => {
+  const g = e.target.closest?.('.grip'), by = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key]; if (!g || !by) return;
+  e.preventDefault(); const row = g.parentElement, list = row.parentElement, was = [...list.children], next = by < 0 ? row.previousElementSibling : row.nextElementSibling; if (!next || gripped) return;
+  gripped = row; if (by < 0) next.before(row); else next.after(row); e.target.focus(); await saveOrder(list, was); gripped = null;
+});
+
 async function refreshState() {
   try {
     const r = current(await fetch(`/headset/state?ready=${ready ? 1 : 0}` + (call || guests.length || !lastState.trim() ? `&rings=${roomForMore() ? 1 : 0}` : '') + (guests.length ? '&busy=1' : '')));
-    if (r.ok) { const h = await r.text(); if (plain(h) !== lastState) {
+    if (r.ok) { const h = await r.text(); if (!gripped && plain(h) !== lastState) {
       // keep what is being typed when the screen changes around it, and save it at once when the next call takes over
       const old = $('state').querySelector('[data-note]'), at = old && [old.selectionStart, old.selectionEnd], typing = old && old === document.activeElement;
       if (old) sendNote(old);
+      const row = document.activeElement.closest?.('#state [data-k]')?.dataset.k;
       $('state').innerHTML = h; lastState = plain(h); $('state').hidden = !h.trim();
+      if (row) [...$('state').querySelectorAll('[data-k]')].find(x => x.dataset.k === row)?.querySelector('.grip button').focus({ preventScroll: true });
       const now = $('state').querySelector('[data-note]');
       if (old && now && now.dataset.note === old.dataset.note) { now.value = old.value; if (typing) { now.focus({ preventScroll: true }); now.setSelectionRange(...at); } }
     } }

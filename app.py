@@ -1976,6 +1976,36 @@ def other_details(lead, state=False):
     return [r for n, r in enumerate(rows) if n not in hide]
 
 
+# ---------- the order of the contact information: one order for everyone, in the pop-up and on the call screen ----------
+def info_order():
+    return json.loads(get_kv("info_order") or "[]")
+
+
+def in_order(rows):
+    """[(heading, value)] in the order you dragged them to, each with its key: [(key, heading, value)]. Headings you never moved come last, as they are in the file."""
+    seen, out, order = {}, [], {k: n for n, k in enumerate(info_order())}
+    for h, v in rows:
+        k = " ".join(h.lower().split())[:200]
+        seen[k] = seen.get(k, 0) + 1
+        out.append((k if seen[k] == 1 else f"{k} #{seen[k]}", h, v))
+    return sorted(out, key=lambda r: order.get(r[0], len(order)))
+
+
+@app.post("/contacts/order")
+def save_info_order():
+    """Only what this contact has is sent. Headings from other lists keep their place, after the one they came after."""
+    new = list(dict.fromkeys(k[:210] for k in request.form.getlist("k") if k))[:500]
+    if not new:
+        abort(400)
+    with lock:
+        old = info_order()
+        for n, k in enumerate(old):
+            if k not in new:
+                new.insert(new.index(old[n - 1]) + 1 if n else 0, k)
+        set_kv("info_order", json.dumps(new[:2000]))
+    return "", 204
+
+
 call_info = {"key": None, "rows": []}          # the call screen asks every second, so the file is only read once for each person
 
 
@@ -1988,7 +2018,7 @@ def info_on_call(c):
     if call_info["key"] != key:
         rows = other_details(lead)
         call_info.update(key=key, rows=rows)
-    return call_info["rows"]
+    return in_order(call_info["rows"])
 
 
 @app.get("/contacts/<int:i>")
@@ -2006,7 +2036,9 @@ def profile(i):
     events = sorted([dict(c) | {"kind": "call"} for c in calls] + [dict(b) | {"kind": "back"} for b in back_], key=lambda e: -e["at"])
     camps = q("""select coalesce(nullif(name,''), (select name from lists where id=list_id)) name from schedules
                  where (picked=0 and list_id=?) or (picked=1 and id in (select campaign_id from campaign_leads where lead_id=?)) order by name""", l["list_id"], i)
-    return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=(more := other_details(l, True)), state_shown=any(norm_state(v) == l["state"] for h, v in more), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
+    more = other_details(l, True)
+    top = [("Name", l["name"]), ("Company", l["company"]), ("Phone", tel(l["phone"]))] + ([("State", l["state"])] if l["state"] and not any(norm_state(v) == l["state"] for h, v in more) else [])
+    return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=in_order(top + more), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
         talk=sum(c["duration"] for c in placed if c["outcome"] != "voicemail"), long=sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in placed),
         first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps], pipes=q("select p.name pipeline, s.name stage from cards c join pipelines p on p.id=c.pipeline_id join stages s on s.id=c.stage_id where c.phone=? order by p.id", l["phone"]),
         blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))

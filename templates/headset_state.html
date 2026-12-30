@@ -1,4 +1,4 @@
-{% from 'person.html' import who, info as info_ %}{% if s %}
+{% from 'person.html' import who, grip, info as info_ %}{% if s %}
 {% if s.status != 'active' %}<h2>Connecting</h2><p>{{ s.message }}</p>
 {% elif wait %}<h2>First lead in {{ wait }} seconds</h2><p>You are connected. Get ready to talk.</p>
 {% elif s.paused and (not c or c.ended) and not need %}<h2>Paused</h2>
@@ -7,7 +7,7 @@
 {% if need %}<p class="ask">Mark this call to dial the next lead.</p>{% endif %}
 <div class="row">{% if not c.ended %}<button data-post="/calls/{{ c.id }}/hangup">{{ "Hang up" if s.mode == "manual" else "Hang up and move on" }}</button>{% endif %}
 {% for r in results %}<button data-post="/calls/{{ c.id }}/result" data-result="{{ r }}" {{ 'class=go-on' if c.outcome==r }}>{{ r|label }}</button>{% endfor %}</div>
-{% if info %}<h3>Contact information</h3><dl class="cinfo" data-lead="{{ c.lead_id }}">{% for h, v in info %}<div><dt>{{ h }}</dt><dd>{{ info_(h, v) }}</dd></div>{% endfor %}</dl>{% endif %}
+{% if info %}<h3>Contact information</h3><dl class="cinfo" data-lead="{{ c.lead_id }}" data-order>{% for k, h, v in info %}<div data-k="{{ k }}">{{ grip(h) }}<dd>{{ info_(h, v) }}</dd></div>{% endfor %}</dl>{% endif %}
 {% else %}<h2>Starting</h2>{% endif %}
 {% if c and s.status == 'active' and not wait %}<label for="cnote">Notes on this call</label><textarea id="cnote" rows="3" maxlength="5000" data-note="/notes/call/{{ c.id }}">{{ c.note or '' }}</textarea><p class="saved" role="status">Saves by itself.</p>{% endif %}
 <p class="end">{{ modes[s.mode] }} mode</p><div class="row"><button data-post="/session/{{ 'resume' if s.paused else 'pause' }}">{{ 'Resume' if s.paused else 'Pause after this call' }}</button><button class="stop" data-post="/session/stop">Stop session</button></div>
