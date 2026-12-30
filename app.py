@@ -3820,8 +3820,14 @@ def change_opportunities(action):
         row = [r["id"] for r in q("select id from stages where pipeline_id=? order by pos, id", s["pipeline_id"])]
         at = row.index(s["id"])
         if action == "stage-move":
-            to = max(0, min(len(row) - 1, at + (1 if f.get("way") == "right" else -1)))
-            row.insert(to, row.pop(at))
+            if "after" in f:           # dragged: right after that stage, or first
+                after = int(f["after"]) if f["after"].isdigit() else 0
+                if after and (after not in row or after == s["id"]):
+                    return "That was not saved. Refresh the page and try again.", 400
+                row.remove(s["id"])
+                row.insert(row.index(after) + 1 if after else 0, s["id"])
+            else:
+                row.insert(max(0, min(len(row) - 1, at + (1 if f.get("way") == "right" else -1))), row.pop(at))
             many("update stages set pos=? where id=?", list(enumerate(row)))
             return "", 204
         if action == "stage-delete":

@@ -1179,6 +1179,8 @@ def test_pipelines_and_stages_are_yours(opp):
     assert "<span>New</span></button>" in board(p) and "<span>New</span></button>" in board()                                           # and it remembers which one you look at
     assert opp_do("stage-add", id=p, name="Lost") == 204 and opp_do("stage-name", stage=stage(p, "New"), name="Fresh") == 204 and opp_do("stage-name", stage=stage(p, "Fresh"), name=" ") == 400
     assert opp_do("stage-move", stage=stage(p, "Lost"), way="left") == 204 and list(where(p)) == ["Fresh", "Meeting booked", "Lost", "Won <3"] and opp_do("stage-move", stage=stage(p, "Fresh"), way="left") == 204 and list(where(p))[0] == "Fresh"
+    go_ = lambda s, after: opp_do("stage-move", stage=stage(p, s), after=stage(p, after) if after else ""); assert go_("Won <3", "") == 204 and list(where(p)) == ["Won <3", "Fresh", "Meeting booked", "Lost"] and go_("Won <3", "Meeting booked") == 204 and list(where(p)) == ["Fresh", "Meeting booked", "Won <3", "Lost"]          # dragged
+    assert go_("Lost", "Lost") == 400 and opp_do("stage-move", stage=stage(p, "Lost"), after=stage(r, "Hired")) == 400 and go_("Fresh", "Lost") == 204 and go_("Fresh", "") == 204 and list(where(p)) == ["Fresh", "Meeting booked", "Won <3", "Lost"]
     assert "Saved" in post("/opportunities/rename", id=p, name="Deals") and ">Deals</option>" in board() and "deleted" in post("/opportunities/delete", id=r) and "Recruiting" not in board() and opp_do("nonsense") in (400, 404)
     assert web.get("/opportunities").status_code == 401
 
@@ -1250,5 +1252,5 @@ def test_leads_already_here_can_go_into_a_pipeline(opp):
     add(stage=stage(p, "Won"), all="1", q="moss"); assert where(p) == {"New": [], "Talking": ["Bob"], "Won": ["Dee"]}; add(stage=stage(p, "New"), all="1", list=str(lists[0])); assert sorted(where(p)["New"]) == ["Ann B", "Cy"] or sorted(where(p)["New"]) == ["Ann", "Cy"]
     assert "Everyone here is already" in see() and add(stage=stage(p, "New"), all="1").status_code == 400 and a.one("select count(*) n from leads")["n"] == 5 and web.get("/opportunities/leads").status_code == 401                # nothing is copied or lost
     up("phone,name\n" + "".join(f"21255503{i:02},P{i}\n" for i in range(99)) + "3055550199,Q\n3055550198,R\n"); x = see(); assert x.count("data-pk=") == 100 and "Select all 101<" in x and "Showing the first 100" in x; assert "Put 101 contacts" in add(stage=stage(p, "New"), all="1").get_data(as_text=True)
-    assert board().count("data-oppx") == 4
+    assert board().count("data-oppx") == 3 and "Edit pipeline" not in board()
 

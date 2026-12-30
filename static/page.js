@@ -457,13 +457,13 @@ $('dash').addEventListener('click', async e => {
 
 // ----- opportunities: your pipelines, as a board you can drag cards on -----
 let oppAsked = 0, oppAll = '';
-async function loadOpps(p) {       // keeps your place, and a panel you have open
-  const box = $('oppbox'), at = box.querySelector('.board')?.scrollLeft || 0, tall = Object.fromEntries([...box.querySelectorAll('.stage')].map(s => [s.dataset.stage, s.querySelector('.cards').scrollTop])), panel = box.querySelector('.opp:not([hidden])')?.id, mine = ++oppAsked;
+async function loadOpps(p) {       // keeps your place
+  const box = $('oppbox'), at = box.querySelector('.board')?.scrollLeft || 0, tall = Object.fromEntries([...box.querySelectorAll('.stage')].map(s => [s.dataset.stage, s.querySelector('.cards').scrollTop])), mine = ++oppAsked;
   if (p) oppAll = '';
   try {
     const r = current(await fetch('/opportunities?' + new URLSearchParams({ ...(p ? { p } : {}), all: oppAll }))); if (!r.ok) throw Error();
     const h = await r.text(); if (mine !== oppAsked) return;
-    if (box.last === h && box.querySelector('.board') && !p) return; box.innerHTML = box.last = h; oppMenus(); if (panel === 'opedit' && !p) oppPanel(panel, true);
+    if (box.last === h && box.querySelector('.board') && !p) return; box.innerHTML = box.last = h; oppMenus();
     if (!p && box.querySelector('.board')) { box.querySelector('.board').scrollLeft = at; for (const s of box.querySelectorAll('.stage')) s.querySelector('.cards').scrollTop = tall[s.dataset.stage] || 0; }
   } catch (e) { if (mine === oppAsked && !box.querySelector('.board')) box.textContent = 'Could not load this. Check your connection and open the page again.'; }
 }
@@ -514,9 +514,9 @@ $('dash').addEventListener('click', async e => {
 function renameStage(s) {
   const b = s.querySelector('.stt'), x = document.createElement('input'); if (b.hidden) return;
   x.className = 'stname'; x.maxLength = 60; x.dataset.stage = s.dataset.stage; x.value = x.dataset.was = b.textContent.trim(); x.setAttribute('aria-label', 'Name of this stage');
-  b.hidden = true; b.after(x); x.focus(); x.select();
+  const head = b.parentElement; head.draggable = false; b.hidden = true; b.after(x); x.focus(); x.select();       // so you can select text with the mouse
   x.addEventListener('keydown', e => { if (e.key === 'Escape') { x.value = x.dataset.was; x.blur(); } });
-  x.addEventListener('blur', () => { b.hidden = false; x.hidden = true; setTimeout(() => x.remove(), 0); });
+  x.addEventListener('blur', () => { head.draggable = true; b.hidden = false; x.hidden = true; setTimeout(() => x.remove(), 0); });
 }
 $('dash').addEventListener('click', async e => {
   const t = e.target.closest('.stt'), n = e.target.closest('[data-newst]');
@@ -542,9 +542,11 @@ $('dash').addEventListener('keydown', e => {       // Enter goes to the next box
   if (e.key !== 'Enter' || !e.target.matches('.newst input')) return; e.preventDefault();
   const li = e.target.closest('li'), next = li.nextElementSibling?.querySelector('input'); next ? next.focus() : e.target.value.trim() && stageBox(li.parentElement);
 });
+document.addEventListener('click', e => { for (const m of document.querySelectorAll('.cmenu[open]')) if (!m.contains(e.target)) m.open = false; });       // one menu at a time
+document.addEventListener('keydown', e => { if (e.key === 'Escape') for (const m of document.querySelectorAll('.cmenu[open]')) { m.open = false; m.firstElementChild.focus(); } });
 // Cards that move by themselves show up while you watch, but never while you are doing something on the board.
 setInterval(() => {
-  const box = $('oppbox'); if (document.hidden || !box.querySelector('.board') || box.closest('[hidden]') || lifted || box.querySelector('.opp:not([hidden]), .cmenu[open]') || box.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
+  const box = $('oppbox'); if (document.hidden || !box.querySelector('.board') || box.closest('[hidden]') || lifted || carried || box.querySelector('.opp:not([hidden]), .cmenu[open]') || box.contains(document.activeElement) && document.activeElement.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
   loadOpps();
 }, 4000);
 function oppCounts(from, to) { for (const [s, n] of [[from, -1], [to, 1]]) { const x = s.querySelector('h2 small'); x.textContent = +x.textContent + n; } }
@@ -553,9 +555,8 @@ $('dash').addEventListener('click', async e => {
   if (d.opp) { const was = !$(d.opp).hidden; oppPanel(d.opp, !was); if (!was) { if (d.opp === 'opup') pkLoad(); if (d.opp === 'opnew') $('opn').focus(); } }
   else if ('oppx' in d) { const p = x.closest('.opp'); oppPanel(p.id, false); $('oppbox').last = ''; await loadOpps(); $('oppbox').querySelector(`[data-opp=${p.id}]`)?.focus(); }       // nothing is saved, and the boxes are as before next time
   else if (d.src) { for (const k of ['have', 'file']) { $('src' + k).hidden = k !== d.src; $('oppbox').querySelector(`[data-src=${k}]`).setAttribute('aria-pressed', k === d.src); } }
-  else if (d.stmove) { await oppDo('stage-move', { stage: d.stage, way: d.stmove }); $('oppbox').querySelector(`[data-stmove=${d.stmove}][data-stage="${d.stage}"]`)?.focus(); }
+  else if (d.stmove) { await oppDo('stage-move', { stage: d.stage, way: d.stmove }); $('oppbox').querySelector(`.stage[data-stage="${d.stage}"] summary`)?.focus(); }
   else if (d.stdel) { if (confirm(d.ask)) oppDo('stage-delete', { stage: d.stdel }); }
-  else if (x.id === 'stadd') { if (await oppDo('stage-add', { id: d.pipe, name: $('stnew').value })) $('stnew').focus(); }
   else if ('cdel' in d) { if (confirm('Remove this card from the pipeline? The contact stays under Leads.')) oppDo('remove', { card: x.closest('.opcard').dataset.card }); }
   else if (d.stall) { oppAll = d.stall; loadOpps(); }
 });
@@ -567,12 +568,33 @@ $('dash').addEventListener('change', async e => {
     const h = document.querySelector(`.stage[data-stage="${x.dataset.stage}"] h2 span`), name = x.value.trim().replace(/\s+/g, ' '); if (name === x.dataset.was) return;
     if (h && name) h.textContent = name;
     if (!(await oppSend('stage-name', { stage: x.dataset.stage, name }))) { x.value = x.dataset.was; if (h) h.textContent = x.dataset.was; return; }
-    x.value = x.dataset.was = name; const e2 = $('opedit')?.querySelector(`.stname[data-stage="${x.dataset.stage}"]`); if (e2) e2.value = e2.dataset.was = name;
+    x.value = x.dataset.was = name;
     for (const o of document.querySelectorAll(`.cmove option[value="${x.dataset.stage}"], #opls option[value="${x.dataset.stage}"], #upst option[value="${x.dataset.stage}"], #pc option[value="s${x.dataset.stage}"]`)) o.textContent = x.value;
   }
 });
-$('dash').addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.matches('.stname')) e.target.blur(); if (e.target.id === 'stnew') $('stadd').click(); });
-// Dragging. A green line shows where the card will land.
+$('dash').addEventListener('keydown', e => { if (e.key !== 'Enter') return; if (e.target.matches('.stname')) e.target.blur(); });
+// Dragging a whole stage by its name. A green bar shows where it will go.
+let carried = null; const stageBar = document.createElement('div'); stageBar.className = 'vdrop';
+$('dash').addEventListener('dragstart', e => {
+  const h = e.target.closest?.('.stage h2'); if (!h) return;
+  carried = h.closest('.stage'); const r = carried.getBoundingClientRect(); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', h.querySelector('span').textContent); e.dataTransfer.setDragImage(carried, e.clientX - r.left, e.clientY - r.top);
+  requestAnimationFrame(() => carried?.classList.add('lift'));
+});
+$('dash').addEventListener('dragover', e => {
+  const b = carried && e.target.closest?.('.board'); if (!b) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move'; edgeScroll(b, e.clientX);
+  const next = [...b.querySelectorAll('.stage')].find(s => { const r = s.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || b.querySelector('.addst');
+  if (next.previousSibling !== stageBar) b.insertBefore(stageBar, next);
+});
+$('dash').addEventListener('drop', async e => {
+  const s = carried; if (!s || !stageBar.isConnected || !e.target.closest?.('.board')) return; e.preventDefault();
+  let before = stageBar.previousElementSibling; if (before === s) before = s.previousElementSibling;
+  const same = before === s.previousElementSibling || (!before && !s.previousElementSibling); s.classList.remove('lift'); if (same) return stageBar.remove();
+  $('oppbox').last = ''; stageBar.replaceWith(s); await oppDo('stage-move', { stage: s.dataset.stage, after: before?.dataset.stage || '' });
+});
+$('dash').addEventListener('dragend', () => { carried?.classList.remove('lift'); carried = null; stageBar.remove(); });
+const edgeScroll = (b, x) => { const r = b.getBoundingClientRect(); if (x > r.right - 60) b.scrollLeft += 14; else if (x < r.left + 60) b.scrollLeft -= 14; };      // reach stages that are off the screen
+// Dragging a card. A green line shows where it will land.
 let lifted = null; const dropLine = document.createElement('div'); dropLine.className = 'drop';
 const dropEnd = () => { dropLine.remove(); document.querySelectorAll('.stage.over').forEach(s => s.classList.remove('over')); };
 $('dash').addEventListener('dragstart', e => {
@@ -581,7 +603,7 @@ $('dash').addEventListener('dragstart', e => {
 });
 $('dash').addEventListener('dragover', e => {
   const b = lifted && e.target.closest?.('.board'); if (!b) return;
-  const r = b.getBoundingClientRect(); if (e.clientX > r.right - 60) b.scrollLeft += 14; else if (e.clientX < r.left + 60) b.scrollLeft -= 14;      // reach stages that are off the screen
+  edgeScroll(b, e.clientX);
   const s = [...b.querySelectorAll('.stage')].find(x => { const q = x.getBoundingClientRect(); return e.clientX >= q.left - 6 && e.clientX <= q.right + 6; }); if (!s) return;        // anywhere above or below its cards counts
   e.preventDefault(); e.dataTransfer.dropEffect = 'move'; document.querySelectorAll('.stage.over').forEach(x => x !== s && x.classList.remove('over')); s.classList.add('over');
   const next = [...s.querySelectorAll('.opcard:not(.lift)')].find(c => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }), list = s.querySelector('.cards');

@@ -90,7 +90,7 @@ RingAt has to be registered with Google once. This is done by the owner of RingA
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the server.
 
 ## Opportunities
-**Opportunities** holds your pipelines. A pipeline is a row of stages with any names you like, and each contact is a card. Drag a card to another stage, or use its three-dot menu, which also works on a phone. Click a name for the full profile. Make as many pipelines as you want and switch between them at the top. The first one is already there. Click a stage's name to change it, and **+ Add stage** at the end of the row for another. **Edit pipeline** also moves and deletes stages. Cards in a deleted stage move to the one before it.
+**Opportunities** holds your pipelines. A pipeline is a row of stages with any names you like, and each contact is a card. Drag a card to another stage, or use its three-dot menu, which also works on a phone. Click a name for the full profile. Make as many pipelines as you want and switch between them at the top. The first one is already there. Click a stage's name to change it, drag it to move the whole stage, and **+ Add stage** at the end of the row for another. The three-dot menu on a stage moves or deletes it, and the one beside the pipeline's name renames or deletes the pipeline. Cards in a deleted stage move to the one before it.
 
 **Upload contacts** puts contacts in a stage: leads already in RingAt, by list, by search or all at once, or a new CSV file, which also goes under Leads. The upload form under Leads has the same choice, and you can tick contacts you already have and add them to a stage. A person is in each pipeline at most once, by phone number. Deleting a pipeline or a card never deletes the contact.
 
