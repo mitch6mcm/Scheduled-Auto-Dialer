@@ -527,6 +527,16 @@ def test_campaign_calls_from_one_number(tel):
     post(f"/campaigns/{c}", **f, pool_id="-1"); assert tuple(sch()) == (-1, "") and "Calls from your main number." in web.get("/", **AUTH).text
     post(f"/campaigns/{c}", **f, pool_id="+13055550101"); a.q("update sessions set status='done'"); assert "Miami will call from your default instead" in post("/numbers/release", phone="+13055550101") and tuple(sch()) == (0, "") and a.pick_number(0, {"phone": "+12125550111", "state": ""}, "+13055550101") == a.FROM
 
+def test_payments_shows_where_each_company_stands(tel, monkeypatch):
+    see = lambda: web.get("/payments/status", **AUTH).text; assert web.get("/payments/status").status_code == 401
+    tel.api.v2010.balance.fetch.return_value = NS(balance="42.5", currency="USD"); tel.usage.records.this_month.list.return_value = [NS(price="18.204")]
+    x = see(); assert "<b>$42.50</b> left. $18.20 spent this month." in x and "Not connected yet. It needs your Pledge key" in x and "<input" not in x
+    tel.api.v2010.balance.fetch.return_value = NS(balance="-1.2", currency="USD"); assert "<b>-$1.20</b> left. Calls stop when" in see()
+    tel.usage.records.this_month.list.side_effect = OSError; assert "spent this month" not in see()
+    tel.api.v2010.balance.fetch.side_effect = OSError; assert "Could not read your balance" in see()
+    monkeypatch.setattr(a, "PLEDGE_KEY", "k"); assert "practice mode" in see(); a.set_kv("goal_real", "1"); assert "real donations are on. $0 donated" in see(); a.set_kv("goal_real", "")
+    monkeypatch.setattr(a, "client", None); assert see().count("Not connected yet") == 1
+
 def test_pool_matches_area(tel):
     p = pool(match="1"); pick = lambda ph, st="": a.pick_number(p, {"phone": ph, "state": st})
     assert pick("+13055559999") == "+13055550101" and pick("+17865559999") == "+17865550102"       # same area code

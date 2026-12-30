@@ -1752,6 +1752,29 @@ def music_soon():
         threading.Thread(target=sync_music, daemon=True).start()
 
 
+# ---------- payments: every company keeps the card itself, so this shows where each one stands ----------
+def twilio_money():
+    """What is left on the Twilio account and what this month cost, or None if Twilio does not say."""
+    try:
+        b = client.api.v2010.balance.fetch()
+        left = float(b.balance)
+    except Exception:
+        log.exception("could not read the Twilio balance")
+        return None
+    show = lambda v: (f"${v:,.2f}" if b.currency == "USD" else f"{v:,.2f} {b.currency}").replace("$-", "-$")
+    try:
+        spent = next((show(abs(float(r.price))) for r in client.usage.records.this_month.list(category="totalprice", limit=1)), "")
+    except Exception:
+        spent = ""
+    return dict(balance=show(left), low=left < 10, spent=spent)
+
+
+@app.get("/payments/status")
+def payments_status():
+    return render_template("payments.html", t=twilio_money() if client else None, twilio=bool(client), pledge=bool(PLEDGE_KEY), test=PLEDGE_TEST, real=get_kv("goal_real") == "1",
+                           month=donated(goal_today(time.time()).isoformat()[:7]))
+
+
 @app.get("/music/status")
 def spotify_status():
     return render_template("spotify.html", ding=get_kv("ding") == "1", ringing=get_kv("ring_off") != "1", ready=bool(SPOTIFY_ID and SPOTIFY_SECRET), on=bool(get_kv("sp_refresh")), pausing=get_kv("sp_off") != "1", error=get_kv("sp_error"))

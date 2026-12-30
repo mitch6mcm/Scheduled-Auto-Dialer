@@ -100,7 +100,9 @@
 {% if computer %}<div><label for="s6">Wait before calling your mobile again (seconds)</label><input id="s6" type="number" name="again" min="10" max="600" required value="{{ set.again }}"><p>After a call to your phone that you missed.</p></div>{% else %}<input type="hidden" name="again" value="{{ set.again }}">{% endif %}</div></section>
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>
-<form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form></div>
+<form method="post" action="/settings" onsubmit="return confirm('Put every setting back to its default?')"><input type="hidden" name="reset" value="1"><button class="reset">Reset to defaults</button></form>
+<h2 class="part" id="payments">Payments</h2>
+<div id="paybox"><section><p>Loading payments.</p></section></div></div>
 </main><dialog id="file" aria-labelledby="ftitle"></dialog>{% if computer %}
 <div id="callers"></div><template id="callertpl"><dialog class="caller" aria-label="Someone is calling"><p class="rstate" role="status"></p><div class="rwho"><h2>Someone is calling</h2></div><p class="rhint" hidden></p><div class="row"><button type="button" class="go ranswer">Answer</button><button type="button" class="stop rdecline">Decline</button><button type="button" class="rmute" aria-pressed="false">Mute</button><button type="button" class="stop rhang">Hang up</button></div></dialog></template>{% endif %}
 <dialog id="newcamp" aria-labelledby="nctitle"><div class="row between"><h2 id="nctitle"></h2><button type="button" id="ncx">Cancel</button></div><p class="wat" id="ncat"></p><p id="ncsay" role="status" hidden></p>
