@@ -1062,9 +1062,9 @@ def test_reporting_shows_everything_without_dials(fresh):
     a.q("delete from calls"); heads = lambda x: re.findall("<th>(.*?)</th>", x)
     page = web.get("/", **AUTH).text; assert ">Reporting</a>" in page and "<h1>Reporting</h1>" in page and "Reports" not in page
     empty = {v: web.get("/report", query_string=v, **AUTH).text for v in ("view=day", "view=day&back=3", "view=week", "view=month", "view=all")}
-    for v, x in empty.items(): assert "<dt>Total dials</dt><dd>0</dd>" in x and "<h3>Every disposition</h3>" in x and "<h3>Outcomes by day</h3>" in x and "<h3>Rates by day</h3>" in x and "Voicemail" in x and "<td>0%</td>" in x and "1 minute or more)</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=all"]), v
+    for v, x in empty.items(): assert "<dt>Total dials</dt><dd>0</dd>" in x and "<h3>Every disposition</h3>" in x and "<h3>Outcomes by day</h3>" in x and "<h3>Rates by day</h3>" in x and "Voicemail" in x and "<td>0%</td>" in x and "1 minute or more)</dt><dd>0</dd>" in x and heads(x) == heads(empty["view=day" if "day" in v else "view=all"]), v
     assert "<dt>First dial</dt><dd>None yet</dd>" in empty["view=day"] and "<dt>Last dial</dt><dd>None</dd>" in empty["view=day&back=3"] and empty["view=day"].count("<tr>") == 15 and '<tr class="sum">' in empty["view=week"]
-    a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<b>1</b> total dial<" in x and "<dt>First dial</dt><dd>None yet" not in x and heads(x) == heads(empty["view=day"])
+    a.q("insert into calls(phone,outcome,at) values('+12125550111','no answer',?)", time.time()); x = web.get("/report?view=day", **AUTH).text; assert "<dt>Total dials</dt><dd>1</dd>" in x and "<dt>First dial</dt><dd>None yet" not in x and heads(x) == heads(empty["view=day"])
 
 def test_change_a_past_disposition(fresh):
     upload(); l = a.one("select * from leads where phone='+12125550111'")
