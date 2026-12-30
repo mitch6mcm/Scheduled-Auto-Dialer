@@ -588,7 +588,7 @@ $('dash').addEventListener('keydown', e => {      // Enter continues, and never 
 });
 
 // ----- new campaign: a popup with steps -----
-// The Dial goals and Mobile steps are the real sections from Settings, moved into the popup while it is open, so they always match.
+// The Dialing mode, Dial goals and Mobile steps are the real sections from Settings, moved into the popup while it is open, so they always match.
 const popup = $('newcamp'), steps = [...popup.querySelectorAll('.ncstep')];
 let popupAt = 0;
 const popupSay = t => { $('ncsay').textContent = t.trim(); $('ncsay').hidden = !t.trim(); };
@@ -607,6 +607,7 @@ function popupHome() {         // and back again
 }
 const isOn = q => popup.querySelector(q)?.getAttribute('aria-checked') === 'true';
 function popupNow() {          // says plainly whether each one is on
+  $('ncmode').textContent = `${isOn('[aria-labelledby=mmanual]') ? 'Manual' : 'Autopilot'} is on.`;
   $('ncgoals').textContent = `Dial goals are ${isOn('[aria-labelledby=gonl]') ? 'on' : 'off'}.`;
   if ($('ncmob')) $('ncmob').textContent = isOn('#mobile .switch') ? 'Mobile is on. Your phone rings if this computer is not connected when a session starts.' : 'Mobile is off. If this computer is not connected when a session starts, no leads are called.';
 }

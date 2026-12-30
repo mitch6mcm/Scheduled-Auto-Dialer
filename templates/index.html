@@ -73,7 +73,7 @@
 <h2 class="part">Music</h2>
 <div id="musicbox"></div>
 <h2 class="part">Dispositions</h2>
-<section><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
+<section id="modebox"><h2>Dialing mode</h2><p>Set this before a session starts. One is always on.</p><div class="modes">{% for k, name, text in [
 ('auto','Autopilot','Dials the next lead by itself after every call. Voicemail is detected and hung up for you.'),
 ('manual','Manual','No voicemail detection. After each call you mark the result, and that dials the next lead.')] %}
 <div><div class="row between"><b id="m{{ k }}">{{ name }}</b><form method="post" action="/mode/{{ k }}"><button role="switch" aria-labelledby="m{{ k }}" aria-checked="{{ 'true' if mode == k else 'false' }}" class="switch"><span></span>{{ 'On' if mode == k else 'Off' }}</button></form></div><p>{{ text }}</p></div>{% endfor %}</div></section>
@@ -109,6 +109,7 @@
 <div id="callers"></div><template id="callertpl"><dialog class="caller" aria-label="Someone is calling"><p class="rstate" role="status"></p><div class="rwho"><h2>Someone is calling</h2></div><p class="rhint" hidden></p><div class="row"><button type="button" class="go ranswer">Answer</button><button type="button" class="stop rdecline">Decline</button><button type="button" class="rmute" aria-pressed="false">Mute</button><button type="button" class="stop rhang">Hang up</button></div></dialog></template>{% endif %}
 <dialog id="newcamp" aria-labelledby="nctitle"><div class="row between"><h2 id="nctitle"></h2><button type="button" id="ncx">Cancel</button></div><p class="wat" id="ncat"></p><p id="ncsay" role="status" hidden></p>
 <div class="ncbody"><div class="ncstep" data-has="newbox" data-title="New campaign"></div>
+<div class="ncstep" data-has="modebox" data-title="Dialing mode"><p class="ncnow"><b id="ncmode"></b> This is the same setting as in Settings, for every campaign. Changes here are saved right away.</p></div>
 <div class="ncstep" data-has="goalbox" data-title="Dial goals"><p class="ncnow"><b id="ncgoals"></b> These are the same goals as in Settings, and they count your dials from every campaign. Changes here are saved right away.</p></div>
 {% if computer %}<div class="ncstep" data-has="mobile" data-title="If this computer is not connected"><p class="ncnow"><b id="ncmob"></b> This is the same setting as in Settings, for every campaign. Changes here are saved right away.</p></div>{% endif %}</div>
 <div class="row wnav"><button type="button" id="ncback">Back</button><button type="button" class="go" id="ncnext">Continue</button></div></dialog>{% if computer %}<script src="/static/twilio.min.js"></script>{% endif %}<div id="stale" role="status" hidden><p>RingAt was updated. Refresh to use the new version. Do not refresh during a call.</p><button type="button" class="go" onclick="location.reload()">Refresh</button></div><script src="/static/page.js?v={{ page_v }}" data-v="{{ page_v }}"></script></html>

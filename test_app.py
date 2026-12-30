@@ -1055,7 +1055,7 @@ def test_new_campaign_popup(fresh, monkeypatch):
     page = web.get("/", **AUTH).text; assert 'id="newgo"' not in page       # needs a list first
     upload(); page = web.get("/", **AUTH).text; box = page[page.index('<dialog id="newcamp"'):]
     assert page.index('id="newbox" hidden') < page.index('id="live"') and [page.count(x) for x in ('id="goalbox"', 'id="mobile"', 'id="newbox"', 'id="newgo"')] == [1, 1, 1, 1]
-    assert re.findall('data-has="(.*?)"', box) == ["newbox", "goalbox", "mobile"]
+    assert re.findall('data-has="(.*?)"', box) == ["newbox", "modebox", "goalbox", "mobile"]
     a.set_kv("acct_phone", "+13055550199"); x = web.get("/accountability", **AUTH).text; assert "data-unconfirmed" in x and "(212)" in x and x.strip() in web.get("/", **AUTH).text
 
 def test_reporting_shows_everything_without_dials(fresh):
