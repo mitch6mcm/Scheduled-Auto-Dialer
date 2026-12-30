@@ -1261,3 +1261,10 @@ def test_reporting_shows_the_totals(fresh):
     d, w = (web.get(f"/report?view={v}", **AUTH).text for v in ("day", "all")); assert tot(d) == tot(w) == want and "Totals by day" not in d and "Totals by day" in w
     row = w[w.index("Totals by day"):]; assert re.findall("<td>(?:<b>)?([\\d,]+)", row[:row.index("</table>")])[:6] == ["8", "3", "5", "2", "1", "2"]
     a.q("delete from calls"); assert [n for _, n in tot(web.get("/report?view=day", **AUTH).text)] == ["0"] * 6
+
+def test_no_wait_after_a_call(fresh, monkeypatch):
+    base = dict(hour_start="9", hour_end="20", ring="25", again="30", tz=a.DEFAULT_TZ); assert "Settings saved" in post("/settings", **base, wrap="0") and a.WRAP_SECONDS == 0 and 'name="wrap" min="0" max="60" required value="0"' in web.get("/", **AUTH).text
+    s = begin(); a.q("update sessions set via='computer'"); nxt(s); c = last()["id"]; tw(f"/hook/lead?c={c}", CallSid="L1", CallStatus="in-progress"); x = after(s, DialCallStatus="completed", DialCallDuration="70"); assert "Pause" not in x and "/twiml/next" in x and last()["outcome"] == "conversation"
+    assert "<Dial" in nxt(s); x = after(s, DialCallStatus="no-answer"); assert "Pause" not in x and "/twiml/next" in x
+    a.q("update sessions set via='', status='done'"); s = begin(); nxt(s); tw(f"/hook/lead?c={last()['id']}", CallSid="L2", CallStatus="in-progress"); assert "Gather" not in after(s, DialCallStatus="completed", DialCallDuration="20")      # by phone: no key question either
+    assert "Not saved" in post("/settings", **base, wrap="-1") and "Settings saved" in post("/settings", **base, wrap="4") and a.WRAP_SECONDS == 4; post("/settings", reset="1")

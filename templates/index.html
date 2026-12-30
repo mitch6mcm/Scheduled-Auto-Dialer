@@ -101,7 +101,7 @@
 <div><label for="s2">Stop calling</label><select id="s2" name="hour_end">{% for h, t in hour_names[1:] %}<option value="{{ h }}" {{ 'selected' if h == set.hour_end }}>{{ t }}</option>{% endfor %}</select></div></div></section>
 <section><h2>Dialing</h2><div class="fields">
 <div><label for="s4">Ring each lead for (seconds)</label><input id="s4" type="number" name="ring" min="15" max="60" required value="{{ set.ring }}"><p>15 to 60. The phone company may add about 5.</p></div>
-<div><label for="s5">Time to mark a result (seconds)</label><input id="s5" type="number" name="wrap" min="1" max="60" required value="{{ set.wrap }}"><p>Autopilot waits this long after you talk to someone.</p></div>
+<div><label for="s5">Time to mark a result (seconds)</label><input id="s5" type="number" name="wrap" min="0" max="60" required value="{{ set.wrap }}"><p>Autopilot waits this long after you talk to someone. 0 dials the next lead right away. You can still mark a result during the call, or later in their profile.</p></div>
 {% if computer %}<div><label for="s6">Wait before calling your mobile again (seconds)</label><input id="s6" type="number" name="again" min="10" max="600" required value="{{ set.again }}"><p>After a call to your phone that you missed.</p></div>{% else %}<input type="hidden" name="again" value="{{ set.again }}">{% endif %}</div></section>
 <section><h2>Time zone</h2><div class="fields"><div><label for="s7">Your time zone</label><select id="s7" name="tz">{% for z in zones %}<option value="{{ z }}" {{ 'selected' if z == tz }}>{{ z.split('/')[1].replace('_', ' ') }}</option>{% endfor %}</select><p>Used for reports, call times and new schedules. Saved schedules keep their own.</p></div></div></section>
 <button class="go">Save settings</button></form>

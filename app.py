@@ -190,7 +190,7 @@ def set_kv(k, v):
 ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"]
 RING_AGAIN, HUNG_UP_AGAIN = 30, 0     # seconds before calling your mobile back: not picked up / hung up mid-session
 # name: (variable, lowest, highest). Under 15 seconds of ringing is not allowed for US telemarketing calls.
-LIMITS = {"hour_start": ("HOUR_START", 8, 20), "hour_end": ("HOUR_END", 9, 21), "ring": ("RING_SECONDS", 15, 60), "wrap": ("WRAP_SECONDS", 1, 60), "again": ("RING_AGAIN", 10, 600)}
+LIMITS = {"hour_start": ("HOUR_START", 8, 20), "hour_end": ("HOUR_END", 9, 21), "ring": ("RING_SECONDS", 15, 60), "wrap": ("WRAP_SECONDS", 0, 60), "again": ("RING_AGAIN", 10, 600)}
 SERVER_VALUES = {v: globals()[v] for v, _, _ in LIMITS.values()} | {"DEFAULT_TZ": DEFAULT_TZ}
 
 
@@ -715,6 +715,8 @@ def after():
     r = VoiceResponse()
     if s["mode"] == "manual" or (c and c["marked"]):
         pass                              # manual waits in next_call; already marked means go straight on
+    elif WRAP_SECONDS <= 0:
+        pass                              # set to 0: dial the next lead right away, whatever happened on this one
     elif c and s["via"] == "computer" and c["answered"] and c["outcome"] != "voicemail":
         r.pause(length=WRAP_SECONDS)      # time to click a result
     elif c and c["outcome"] in ("answered", "conversation") and s["via"] != "computer":

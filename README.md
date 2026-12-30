@@ -168,7 +168,7 @@ Calling hours, ring time, wait times and the time zone can be changed on the **S
 | `PRESS_KEY_TO_START` | `yes` | Only for phone mode. `no` starts as soon as your line answers. Only use it with an auto-answer softphone that has no voicemail, or leads could be connected to your voicemail |
 | `CALL_HOUR_START`, `CALL_HOUR_END` | `9`, `20` | Hours in the lead's time zone. Cannot go outside 8 to 21 |
 | `RING_SECONDS` | `25` | How long a lead rings. Twilio adds about 5 seconds |
-| `WRAP_SECONDS` | `4` | Time to press a result key after a conversation |
+| `WRAP_SECONDS` | `4` | Time to mark a result after a conversation. `0` dials the next lead right away |
 | `TIMEZONE` | `America/New_York` | Times shown on the dashboard |
 | `PUBLIC_URL` | Set by Render | Your https address, if you host elsewhere |
 | `ALERT_EMAIL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | none | Emails you when a session is cancelled |
