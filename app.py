@@ -1931,6 +1931,15 @@ def file_details(lead):
     return []
 
 
+def other_details(lead, state=False):
+    """The columns of the file, without the ones that say the same as the contact's name, company, phone (and state, unless state=True)."""
+    rows, name = file_details(lead), lead["name"].lower()
+    same = {"phone": lambda v: norm_phone(v) == lead["phone"], "name": lambda v: v.lower() == name, "first": lambda v: v.lower() in name, "last": lambda v: v.lower() in name,
+            "company": lambda v: v == lead["company"], "state": lambda v: not state and norm_state(v) == lead["state"], "consent": lambda v: True}
+    hide = {at for k, at in find_columns([h for h, _ in rows]).items() if at is not None and same[k](rows[at][1])}
+    return [r for n, r in enumerate(rows) if n not in hide]
+
+
 call_info = {"key": None, "rows": []}          # the call screen asks every second, so the file is only read once for each person
 
 
@@ -1941,12 +1950,7 @@ def info_on_call(c):
         return []
     key = (lead["id"], lead["list_id"], lead["created"])
     if call_info["key"] != key:
-        rows = file_details(lead)
-        col, name = find_columns([h for h, _ in rows]), lead["name"].lower()
-        on_screen = {"phone": lambda v: norm_phone(v) == lead["phone"], "name": lambda v: v.lower() == name, "first": lambda v: v.lower() in name, "last": lambda v: v.lower() in name,
-                     "company": lambda v: v == lead["company"], "state": lambda v: norm_state(v) == lead["state"], "consent": lambda v: True}
-        hide = {at for k, at in col.items() if at is not None and on_screen[k](rows[at][1])}
-        rows = [r for n, r in enumerate(rows) if n not in hide]
+        rows = other_details(lead)
         call_info.update(key=key, rows=rows)
     return call_info["rows"]
 
@@ -1966,7 +1970,7 @@ def profile(i):
     events = sorted([dict(c) | {"kind": "call"} for c in calls] + [dict(b) | {"kind": "back"} for b in back_], key=lambda e: -e["at"])
     camps = q("""select coalesce(nullif(name,''), (select name from lists where id=list_id)) name from schedules
                  where (picked=0 and list_id=?) or (picked=1 and id in (select campaign_id from campaign_leads where lead_id=?)) order by name""", l["list_id"], i)
-    return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=file_details(l), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
+    return render_template("profile.html", l=l, note=contact_note(l["phone"]), details=(more := other_details(l, True)), state_shown=any(norm_state(v) == l["state"] for h, v in more), events=events, placed=len(placed), results=sorted(results.items(), key=lambda x: -x[1]),
         talk=sum(c["duration"] for c in placed if c["outcome"] != "voicemail"), long=sum(c["duration"] >= CONVERSATION and c["outcome"] != "voicemail" for c in placed),
         first=placed[-1]["at"] if placed else None, last=placed[0]["at"] if placed else None, back=len(back_), camps=[c["name"] for c in camps], pipes=q("select p.name pipeline, s.name stage from cards c join pipelines p on p.id=c.pipeline_id join stages s on s.id=c.stage_id where c.phone=? order by p.id", l["phone"]),
         blocked=bool(one("select 1 from dnc where phone=?", l["phone"])), others=q("select s.name from leads d join lists s on s.id=d.list_id where d.phone=? and d.id!=?", l["phone"], i))

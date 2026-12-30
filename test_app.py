@@ -1032,7 +1032,7 @@ def test_name_and_company_are_separate():
     lid = upload("phone,name,company,state\n2125550111,Zed,Beta Co,NY\n2125550112,Amy,alpha LLC,NY\n2125550113,Moe,,NY\n"); g = lambda **k: web.get("/contacts", query_string={"list": lid, **k}, **AUTH).text; x = g()
     assert "<th>Name</th><th>Company</th>" in x and '>Beta Co</button></td>' in x and "Not given" in x
     assert re.findall(r">(Zed|Amy|Moe)</button>", g(sort="company")) == ["Amy", "Zed", "Moe"] and re.findall(r">(Zed|Amy|Moe)</button>", g(sort="name")) == ["Amy", "Moe", "Zed"]
-    p = web.get(f"/contacts/{a.one('select id from leads where name=?', 'Zed')['id']}", **AUTH).text; assert "<dt>Name</dt><dd>Zed</dd></div><div><dt>Company</dt><dd>Beta Co</dd>" in p
+    p = web.get(f"/contacts/{a.one('select id from leads where name=?', 'Zed')['id']}", **AUTH).text; assert "<dt>Name</dt><dd>Zed <a" in p and "<dt>Company</dt><dd>Beta Co <a" in p
 
 def test_companies_from_older_files():
     lid = upload("Phone,Name,Account Name,State\n2125550111,Ann,Acme,NY\n2125550112,Bob,,NY\n"); f = lambda: [r["company"] for r in a.q("select company from leads where list_id=? order by id", lid)]; assert f() == ["Acme", ""]
@@ -1299,7 +1299,7 @@ def test_name_company_and_phone_all_open_the_contact(opp):
 def test_any_columns_show_in_the_contact(fresh):
     f = "My roofing leads,,,,,,,,,\n\nPhone Number,Company Name,City,State,Facebook Link ID,Instagram Link ID,LinkedIn Profile,Amount of Reviews,Website,Other\n(305) 555-0122,Ruiz Plumbing,St. Petersburg,Florida,facebook.com/ruiz,ruizplumbing,https://www.linkedin.com/company/ruiz,128,ruiz.example,St.Louis\n"
     lid = upload(f); l = a.one("select * from leads where list_id=?", lid); assert (l["phone"], l["company"], l["state"]) == ("+13055550122", "Ruiz Plumbing", "FL")                     # a title above the column names is skipped
-    x = web.get(f"/contacts/{l['id']}", **AUTH).text; d = dict(re.findall("<dt>(.*?)</dt><dd>(.*?)</dd>", re.sub(r' <a class="find".*?</a>', "", x[x.index("<h3>Details"):], flags=re.S), re.S)); link = lambda k: re.findall('href="(.*?)"', d[k])
+    x = web.get(f"/contacts/{l['id']}", **AUTH).text; d = dict(re.findall("<dt>(.*?)</dt><dd>(.*?)</dd>", re.sub(r' <a class="find".*?</a>', "", x[x.index("<h3>Contact information"):], flags=re.S), re.S)); link = lambda k: re.findall('href="(.*?)"', d[k])
     assert d["City"] == "St. Petersburg" and d["Amount of Reviews"] == "128" and d["Instagram Link ID"] == "ruizplumbing" and d["Other"] == "St.Louis"
     assert link("Facebook Link ID") == ["https://facebook.com/ruiz"] and link("LinkedIn Profile") == ["https://www.linkedin.com/company/ruiz"] and link("Website") == ["https://ruiz.example"]
     assert [a.weblink(v, "Website") for v in ("javascript:alert(1)", "a@b.com", "not a site.com", "http://x\"onclick=1", "12.5")] == [""] * 5 and "No phone column" in up("Name,City\nA,B\n")
@@ -1309,7 +1309,7 @@ def test_choose_the_columns_before_uploading(opp):
     d = send("/lists/columns").json; assert [(c["n"], c["name"], c["example"], c["phone"]) for c in d["columns"]] == [(0, "Phone Number", "(305) 555-0122", True), (1, "Company", "Ruiz", False), (2, "State", "FL", False), (3, "Reviews", "128", False), (4, "Column E, no title", "x1", False), (5, "Website", "ruiz.example", False)] and d["people"] == 2 and d["file"] == "biz.csv" and "calling hours" in d["columns"][2]["use"]
     assert not a.q("select 1 from leads") and "No phone column" in send("/lists/columns", "Name\nA\n").json["error"] and "no leads" in send("/lists/columns", "").json["error"] and web.post("/lists/columns").status_code == 401
     assert "Keep the phone column" in send("/lists", cols="1,2").text and not a.q("select 1 from leads"); p = pipe(); assert "Put 2 contacts in Sales" in send("/lists", cols="0,1,5,77,x", stage_id=stage(p, "New")).text
-    l = a.one("select * from leads where company='Ruiz'"); assert (l["phone"], l["state"]) == ("+13055550122", ""); x = web.get(f"/contacts/{l['id']}", **AUTH).text; x = x[x.index("<h3>Details"):]; assert "Website" in x and "ruiz.example" in x and "Reviews" not in x and "128" not in x and "<dt>State" not in x
+    l = a.one("select * from leads where company='Ruiz'"); assert (l["phone"], l["state"]) == ("+13055550122", ""); x = web.get(f"/contacts/{l['id']}", **AUTH).text; x = x[x.index("<h3>Contact information"):]; assert "Website" in x and "ruiz.example" in x and "Reviews" not in x and "128" not in x and "<dt>State" not in x
     raw = bytes(a.one("select data from list_files where list_id=?", l["list_id"])["data"]).decode(); assert raw.splitlines()[0] == "Phone Number,Company,Website" and "128" not in raw                                           # left-out columns are not kept anywhere
     send("/lists", cols="0,1,2,3,4,5,6"); assert "Reviews" in web.get(f"/contacts/{a.one('select max(id) i from leads')['i']}", **AUTH).text or a.one("select state from leads order by id desc")["state"] == "FL"
 
@@ -1319,3 +1319,10 @@ def test_search_google_for_each_value(fresh):
     x = web.get("/headset/state", **AUTH).text; assert hits(x) == ["St. Paul", "lee.example/a?b=1", 'a "b" <i>'] and 'aria-label="Search Google for St. Paul"' in x and "<i>" not in x
     d = web.get(f"/contacts/{last()['lead_id']}", **AUTH).text; assert "St. Paul" in hits(d) and "Lee & Sons" in hits(d) and len(hits(d)) == 6
     x = web.get("/contacts", **AUTH).text; assert 'class="pl un" data-contact' in x and "Lee &amp; Sons</button>" in x and "link file" not in x and "class=\"find\"" not in x
+
+def test_contact_information_comes_first_with_search(fresh):
+    lid = upload("phone,first name,last name,company,state,City\n2125550111,Ann,Lee,Lee Co,NY,Troy\n2125550112,,,Moss,,\n"); i = [l["id"] for l in a.q("select id from leads order by id")]; see = lambda n: web.get(f"/contacts/{i[n]}", **AUTH).text
+    rows = lambda x: re.findall('<dt>([^<]*)</dt><dd>([^<]*?)( <a class="find")?(?=<| *$)', x[:x.index("Times called")]); x = see(0); assert x.index("Contact information") < x.index("Times called") < x.index("Notes") < x.index("In RingAt") < x.index("History")
+    assert [(k, v.strip()) for k, v, f in rows(x)] == [("Name", "Ann Lee"), ("Company", "Lee Co"), ("Phone", "(212) 555-0111"), ("state", "NY"), ("City", "Troy")] and x.count('class="find"') == 5 and "None" not in x[:x.index("In RingAt")]
+    y = see(1); assert "Not given" in y and y.count('class="find"') == 2
+    a.q("delete from list_files"); x = see(0); assert [(k, v.strip()) for k, v, f in rows(x)] == [("Name", "Ann Lee"), ("Company", "Lee Co"), ("Phone", "(212) 555-0111"), ("State", "NY")] and x.count('class="find"') == 4                 # a list from before files were kept
